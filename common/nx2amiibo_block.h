@@ -70,4 +70,14 @@ typedef struct Nx2AmiiboBlock {
     uint32_t area_saved_seq;  // (overlay) the dirty_seq it saved to the SD card
     uint64_t area_program_id; // (overlay) the game that wrote it
     uint8_t area[0xD8];
+    // module walk diagnostics: every read-execute region that could start a module
+    uint64_t skip[3][2];      // heap, alias, stack: start, end (not walked)
+    uint32_t cand_used;
+    struct {
+        uint64_t base;
+        uint32_t size_kb;     // the range taken for it
+        uint16_t nsym;
+        uint8_t result;       // 0 parsed, 1 no MOD0, 2 dynamic unreadable, 3 no symtab/strtab, 4 strtab unreadable, 5 too many
+        uint8_t tables;       // bit 0 rela, bit 1 jmprel
+    } cand[12];
 } Nx2AmiiboBlock;

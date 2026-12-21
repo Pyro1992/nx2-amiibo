@@ -80,19 +80,21 @@ static u32 gnuHashCount(const Module* m, u64 gh) {
     return last + 1;
 }
 
+static int s_parseFail;
 static bool parseModule(u64 base, u64 end, Module* m) {
+    s_parseFail = 0;
     memset(m, 0, sizeof(*m));
     m->base = base;
     m->end = end;
     if (!readable(base, 8)) return false;
     const u32 mod0Off = *(const u32*)(base + 4);
     const u64 mod0 = base + mod0Off;
-    if (mod0Off == 0 || !readable(mod0, 8) || memcmp((const void*)mod0, "MOD0", 4) != 0) return false;
+    if (mod0Off == 0 || !readable(mod0, 8) || memcmp((const void*)mod0, "MOD0", 4) != 0) { s_parseFail = 1; return false; }
     const s32 dynOff = *(const s32*)(mod0 + 4);
     const Dyn* dyn = (const Dyn*)(mod0 + dynOff);
     u64 hash = 0, gnuhash = 0;
     for (int i = 0; i < 128; i++) {
-        if (!readable((u64)&dyn[i], sizeof(Dyn))) return false;
+        if (!readable((u64)&dyn[i], sizeof(Dyn))) { s_parseFail = 2; return false; }
         const Dyn d = dyn[i];
         if (d.d_tag == DT_NULL) break;
         switch (d.d_tag) {
@@ -108,7 +110,8 @@ static bool parseModule(u64 base, u64 end, Module* m) {
             default: break;
         }
     }
-    if (!m->sym || !m->str || !m->strsz || !readable((u64)m->str, m->strsz)) return false;
+    if (!m->sym || !m->str || !m->strsz) { s_parseFail = 3; return false; }
+    if (!readable((u64)m->str, m->strsz)) { s_parseFail = 4; return false; }
     if (hash && readable(hash, 8)) m->nsym = ((const u32*)hash)[1];
     else if (gnuhash) m->nsym = gnuHashCount(m, gnuhash);
     if (m->nsym && !readable((u64)m->sym, (u64)m->nsym * sizeof(Sym))) m->nsym = 0;
@@ -143,6 +146,8 @@ static void findModules(void) {
             R_SUCCEEDED(svcGetInfo(&sz, kinds[i][1], CUR_PROCESS_HANDLE, 0))) {
             skip[i][0] = a;
             skip[i][1] = a + sz;
+            g_block.skip[i][0] = a;
+            g_block.skip[i][1] = a + sz;
         }
     }
     u64 addr = 0;
@@ -169,7 +174,17 @@ static void findModules(void) {
                 if (((n.perm & Perm_X) && (n.perm & 7) != Perm_Rx) || n.size > 0x40000000) break;
                 end = n.addr + n.size;
             }
-            if (parseModule(mi.addr, end, &s_mods[s_nmods])) s_nmods++;
+            const bool ok = parseModule(mi.addr, end, &s_mods[s_nmods]);
+            const u32 c = g_block.cand_used;
+            if (c < sizeof(g_block.cand) / sizeof(g_block.cand[0])) {
+                g_block.cand[c].base = mi.addr;
+                g_block.cand[c].size_kb = (u32)((end - mi.addr) >> 10);
+                g_block.cand[c].result = ok ? 0 : (u8)s_parseFail;
+                g_block.cand[c].nsym = ok ? (u16)(s_mods[s_nmods].nsym > 0xffff ? 0xffff : s_mods[s_nmods].nsym) : 0;
+                g_block.cand[c].tables = ok ? (u8)((s_mods[s_nmods].rela ? 1 : 0) | (s_mods[s_nmods].jmprel ? 2 : 0)) : 0;
+                g_block.cand_used = c + 1;
+            }
+            if (ok) s_nmods++;
             addr = end;
         } else {
             const u64 next = mi.addr + mi.size;

@@ -365,6 +365,8 @@ class AmiiboGui : public tsl::Gui {
     tsl::elm::ListItem* m_status = nullptr;
     tsl::elm::ListItem* m_info = nullptr;
     tsl::elm::ListItem* m_diag = nullptr;
+    tsl::elm::ListItem* m_cand[12] = {};
+    tsl::elm::ListItem* m_skip[3] = {};
     u64 m_next = 0;
 
 public:
@@ -394,6 +396,16 @@ public:
             if (!setKeep(on)) notify("Kein Spiel mit Amiibo-Modul");
         });
         list->addItem(keep);
+
+        list->addItem(new tsl::elm::CategoryHeader("Module (Diagnose)"));
+        for (int i = 0; i < 3; i++) {
+            m_skip[i] = new tsl::elm::ListItem(i == 0 ? "Heap" : i == 1 ? "Alias" : "Stack", "-");
+            list->addItem(m_skip[i]);
+        }
+        for (int i = 0; i < 12; i++) {
+            m_cand[i] = new tsl::elm::ListItem("#" + std::to_string(i), "-");
+            list->addItem(m_cand[i]);
+        }
 
         const std::vector<Amiibo> all = listAmiibo();
         list->addItem(new tsl::elm::CategoryHeader("Amiibos (" + std::to_string(all.size()) + ")  \uE0E0 auflegen"));
@@ -444,6 +456,16 @@ public:
             m_info->setValue(t);
             std::snprintf(t, sizeof(t), "D%06X I%06X O%02X", b.defs_found, b.imports_seen, b.os_found);
             m_diag->setValue(t);
+            for (int i = 0; i < 3; i++) {
+                std::snprintf(t, sizeof(t), "%010lX-%010lX", b.skip[i][0], b.skip[i][1]);
+                m_skip[i]->setValue(t);
+            }
+            for (u32 i = 0; i < 12; i++) {
+                if (i >= b.cand_used) { m_cand[i]->setValue("-"); continue; }
+                const auto& c = b.cand[i];
+                std::snprintf(t, sizeof(t), "%010lX %uK E%u S%u T%u", c.base, c.size_kb, c.result, c.nsym, c.tables);
+                m_cand[i]->setValue(t);
+            }
         } else {
             m_info->setValue("-");
         }
