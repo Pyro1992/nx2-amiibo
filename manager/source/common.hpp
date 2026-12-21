@@ -626,11 +626,13 @@ inline void makeBackground() {
 
 inline const char* kTabNames[] = {"Sammlung", "Generator", "Scannen", "Spiele"};
 
+inline int badge(const std::string& t, int x, int y, uint32_t c, int px);
 inline void drawHeader(const std::string& right) {
     g_r.blit(g_background);
     g_r.rect(24, 16, 64, 64, rgba(245, 245, 247), 16);
     g_r.image(g_logo, 28, 20, 56, 56);
-    g_r.text("NX2 Amiibo", 104, 18, 32, cText);
+    const int tw = g_r.text("NX2 Amiibo", 104, 18, 32, cText);
+    badge("by Pyro1992  v" APP_VERSION, 104 + tw + 14, 26, rgba(200, 40, 50), 13);
     g_r.text("Sammeln, erzeugen, scannen und in Spielen nutzen", 105, 56, 16, cDim);
     if (!right.empty()) g_r.text(right, gfx::W - 28 - g_r.textWidth(right, 18), 34, 18, cDim);
     // tabs

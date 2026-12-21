@@ -590,7 +590,7 @@ public:
     }
 
     tsl::elm::Element* createUI() override {
-        auto* frame = new OverlayShot::Frame("NX2 Amiibo", APP_VERSION);
+        auto* frame = new OverlayShot::Frame("NX2 Amiibo", "by Pyro1992  v" APP_VERSION);
         auto* list = new tsl::elm::List();
 
         list->addItem(new tsl::elm::CategoryHeader("Spiel"));

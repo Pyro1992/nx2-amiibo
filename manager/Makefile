@@ -18,7 +18,7 @@ INCLUDES	:=	source ../include
 ICON		:=	icon.jpg
 
 ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
-CFLAGS	:=	-I$(PORTLIBS_PATH)/switch/include -I$(PORTLIBS_PATH)/switch/include/freetype2 -g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES) $(INCLUDE) -D__SWITCH__
+CFLAGS	:=	-I$(PORTLIBS_PATH)/switch/include -I$(PORTLIBS_PATH)/switch/include/freetype2 -g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES) $(INCLUDE) -D__SWITCH__ -DAPP_VERSION="\"$(APP_VERSION)\""
 CXXFLAGS	:= $(CFLAGS) -std=gnu++20 -fexceptions
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
