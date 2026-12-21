@@ -8,3 +8,4 @@ manager/build/
 manager/*.nro
 manager/*.nacp
 manager/*.elf
+module/build*/
