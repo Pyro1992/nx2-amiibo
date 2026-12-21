@@ -292,6 +292,7 @@ std::string g_lastPlaced;
 class AmiiboGui : public tsl::Gui {
     tsl::elm::ListItem* m_status = nullptr;
     tsl::elm::ListItem* m_info = nullptr;
+    tsl::elm::ListItem* m_diag = nullptr;
     u64 m_next = 0;
 
 public:
@@ -304,6 +305,8 @@ public:
         list->addItem(m_status);
         m_info = new tsl::elm::ListItem("Gelesen", "-");
         list->addItem(m_info);
+        m_diag = new tsl::elm::ListItem("Diagnose", "-");
+        list->addItem(m_diag);
 
         auto* remove = new tsl::elm::ListItem("Amiibo entfernen");
         remove->setClickListener([this](u64 keys) {
@@ -355,8 +358,11 @@ public:
         m_status->setValue(statusText(c, &b));
         if (c == Conn::Ok) {
             char t[64];
-            std::snprintf(t, sizeof(t), "%u mal  (S%02X N%u)", b.served, b.status, b.hooked_slots);
+            std::snprintf(t, sizeof(t), "%u mal (S%02X N%u F%u M%u)", b.served, b.status, b.hooked_slots,
+                          b.fail_step, b.modules);
             m_info->setValue(t);
+            std::snprintf(t, sizeof(t), "D%04X I%04X O%02X", b.defs_found, b.imports_seen, b.os_found);
+            m_diag->setValue(t);
         } else {
             m_info->setValue("-");
         }

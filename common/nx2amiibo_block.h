@@ -49,4 +49,9 @@ typedef struct Nx2AmiiboBlock {
     uint8_t version_byte;
     uint8_t _pad2;
     char name[48];            // shown by the overlay only
+    // diagnostics (module)
+    uint32_t defs_found;      // bit per hook: the SDK defines it
+    uint32_t imports_seen;    // bit per hook: some module imports it
+    uint32_t os_found;        // bit 0..5: nn::os functions bound
+    uint32_t fail_step;       // 0 ok, 1 nfp missing, 2 nn::os missing, 3 nothing patched
 } Nx2AmiiboBlock;

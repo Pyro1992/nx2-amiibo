@@ -422,6 +422,26 @@ static const HookDef kHooks[] = {
     {"_ZN2nn3nfp9GetNpadIdEPjRKNS0_12DeviceHandleE", F_GetNpadId, (const void*)hGetNpadId},
 };
 
+/// How many modules other than this one have an import slot for name
+static u32 countImports(const char* name, u64 self) {
+    u32 n = 0;
+    for (int i = 0; i < s_nmods; i++) {
+        const Module* m = &s_mods[i];
+        if (m->base <= self && self < m->end) continue;
+        const Rela* tables[2] = {m->rela, m->jmprel};
+        const u64 sizes[2] = {m->relasz, m->jmprelsz};
+        for (int t = 0; t < 2; t++) {
+            if (!tables[t]) continue;
+            for (u64 r = 0; r < sizes[t] / sizeof(Rela); r++) {
+                const u32 symIdx = (u32)(tables[t][r].r_info >> 32);
+                const char* n2 = symIdx ? symName(m, symIdx) : NULL;
+                if (n2 && strcmp(n2, name) == 0) { n++; break; }
+            }
+        }
+    }
+    return n;
+}
+
 static void hook(void) {
     findModules();
     const u64 self = (u64)&hook;
@@ -429,20 +449,29 @@ static void hook(void) {
     for (unsigned k = 0; k < sizeof(kHooks) / sizeof(kHooks[0]); k++) {
         const u64 real = findDefinition(kHooks[k].sym, self, NULL, NULL);
         s_real[kHooks[k].idx] = (Fn)real;
+        if (real) g_block.defs_found |= 1u << kHooks[k].idx;
+        if (countImports(kHooks[k].sym, self))
+            g_block.imports_seen |= 1u << kHooks[k].idx;
     }
+    const void* const os[6] = {(const void*)osCreateSystemEvent, (const void*)osSignalSystemEvent,
+                               (const void*)osTryWaitSystemEvent, (const void*)osCreateThread,
+                               (const void*)osStartThread, (const void*)osSleepThread};
+    for (int k = 0; k < 6; k++)
+        if (os[k]) g_block.os_found |= 1u << k;
     static const int kNeeded[] = {F_Initialize, F_ListDevices, F_StartDetection, F_StopDetection,
                                   F_GetDeviceState, F_Unmount, F_GetModelInfo, F_AttachActivate,
                                   F_AttachDeactivate};
     for (unsigned k = 0; k < sizeof(kNeeded) / sizeof(kNeeded[0]); k++)
-        if (!s_real[kNeeded[k]]) return;
+        if (!s_real[kNeeded[k]]) { g_block.fail_step = 1; return; }
     if (!osCreateSystemEvent || !osSignalSystemEvent || !osTryWaitSystemEvent || !osCreateThread)
-        return;
+        { g_block.fail_step = 2; return; }
     u32 patched = 0;
     for (unsigned k = 0; k < sizeof(kHooks) / sizeof(kHooks[0]); k++) {
         const u64 real = (u64)s_real[kHooks[k].idx];
         if (real) patched += patchImports(kHooks[k].sym, real, (u64)kHooks[k].hook, self, 0);
     }
     g_block.hooked_slots = patched;
+    if (!patched) g_block.fail_step = 3;
     setStatus(NX2AMIIBO_HOOKED, patched != 0);
 }
 
