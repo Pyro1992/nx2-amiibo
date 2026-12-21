@@ -536,6 +536,17 @@ public:
     AmiiboItem(const Amiibo& a) : ListItem(a.name), m_pic(pictureOf(a)) {
     }
 
+protected:
+    // Room for the picture at the right end: a long name is cut ("...") before it, and when the
+    // row is selected it scrolls only up to it (the scroll area ends where the value slot starts).
+    // Picture: 19 px margin + kIcon; the rest is the gap plus ListItem's 20 px truncation slack.
+    s32 valueReservedWidth(tsl::gfx::Renderer* r) override {
+        return m_pic.empty() ? ListItem::valueReservedWidth(r) : 19 + kIcon + 50;
+    }
+    bool switch2ExtendsRight() override { return m_pic.empty(); }
+
+public:
+
     void draw(tsl::gfx::Renderer* r) override {
         ListItem::draw(r);
         if (!m_tried && !m_pic.empty()) {
