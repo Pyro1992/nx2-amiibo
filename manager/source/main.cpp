@@ -29,6 +29,7 @@
 #include "gfx.hpp"
 #include "inflate.hpp"
 #include "modules.h"
+#include "amiibo_games.h"
 
 using gfx::rgba;
 
@@ -165,11 +166,19 @@ struct Game {
     std::vector<int> foreign;     // slots of modules that are not ours
     std::string backup;           // the module name we moved away for ours, from the marker
     bool selfAttach = false;      // kaiHEN's attach off: the build that attaches itself
+    int amiibo = -1;              // in the amiibo game list: how many figures it reads (0: not counted); -1: not listed
 };
+
+int amiiboCount(u64 appId) {
+    const u64 key = appId & 0x00FFFFFFFFFFF000ull;
+    for (const AmiiboGame& a : kAmiiboGames)
+        if (a.id == key) return a.amiibo;
+    return -1;
+}
 
 std::vector<Game> g_games;
 int g_cursor = 0, g_scroll = 0;
-bool g_onlyOn = false;
+int g_filter = 0;   // 0 amiibo games (and those with the module), 1 all, 2 with the module
 std::vector<int> g_view;
 std::string g_status;
 u64 g_statusUntil = 0;
@@ -287,6 +296,7 @@ void loadGames() {
         char d[96];
         std::snprintf(d, sizeof(d), "%s/%016lx", kContents, ids[i] & ~(u64)0xFFF);
         g.dir = d;
+        g.amiibo = amiiboCount(ids[i]);
         u64 size = 0;
         if (cd && (R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, ids[i], cd, sizeof(*cd), &size)) ||
                    R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_CacheOnly, ids[i], cd, sizeof(*cd), &size))) &&
@@ -317,7 +327,7 @@ void loadGames() {
 void rebuildView() {
     g_view.clear();
     for (int i = 0; i < (int)g_games.size(); i++)
-        if (!g_onlyOn || g_games[i].st != St::Off) g_view.push_back(i);
+        if (g_filter == 1 || g_games[i].st != St::Off || (g_filter == 0 && g_games[i].amiibo >= 0)) g_view.push_back(i);
     g_cursor = std::min(g_cursor, std::max(0, (int)g_view.size() - 1));
     g_scroll = std::min(g_scroll, g_cursor);
 }
@@ -415,13 +425,19 @@ void draw() {
         g_r.text(g.name, kListX + 102, y + 16, 24, cText, kListW - 280);
         char id[40];
         std::snprintf(id, sizeof(id), "%016lX", g.appId);
+        int sx = kListX + 102;
+        if (g.amiibo >= 0) {
+            g_r.rect(sx, y + 52, 76, 24, rgba(40, 80, 140), 12);
+            g_r.textCentered("amiibo", sx + 38, y + 55, 15, cText);
+            sx += 88;
+        }
         std::string sub = id;
         if (!g.foreign.empty()) sub += "   anderes Modul vorhanden";
-        g_r.text(sub, kListX + 102, y + 54, 16, cDim, kListW - 280);
+        g_r.text(sub, sx, y + 54, 16, cDim, kListW - 280 - (sx - kListX - 102));
         pill(stText(g), kListX + kListW - 18, y + 29, g.st == St::On ? cGreen : g.st == St::Update ? cYellow : cGrey);
     }
     if (g_view.empty())
-        g_r.textCentered(g_onlyOn ? "Noch in keinem Spiel installiert" : "Keine Spiele gefunden", kListX + kListW / 2, 300, 22, cDim);
+        g_r.textCentered(g_filter == 2 ? "Noch in keinem Spiel installiert" : g_filter == 0 ? "Keine amiibo-Spiele gefunden (X: alle zeigen)" : "Keine Spiele gefunden", kListX + kListW / 2, 300, 22, cDim);
     const int total = (int)g_view.size();
     if (total > kRows) {
         const int th = kRows * (kRowH + 8) - 8, bh = std::max(30, th * kRows / total);
@@ -446,6 +462,7 @@ void draw() {
         char id[40];
         std::snprintf(id, sizeof(id), "%016lx", g.appId & ~(u64)0xFFF);
         row("Ordner", id);
+        row("amiibo", g.amiibo > 0 ? "ja, " + std::to_string(g.amiibo) + " Figuren" : g.amiibo == 0 ? "ja" : "nicht in der Liste");
         row("Modul", g.ourSlot >= 0 ? "subsdk" + std::to_string(g.ourSlot) + (g.st == St::Update ? " (alt)" : "") : "-");
         row("Variante", g.selfAttach ? "hängt sich selbst an" : "über kaiHEN attach");
         std::string f;
@@ -460,7 +477,7 @@ void draw() {
 
     const int fy = gfx::H - 52;
     g_r.rect(0, fy, gfx::W, 52, cPanel);
-    std::string hints = std::string(kA) + " An / Aus   " + kX + (g_onlyOn ? " Alle zeigen   " : " Nur aktive   ") + kY +
+    std::string hints = std::string(kA) + " An / Aus   " + kX + (g_filter == 0 ? " Zeigen: amiibo-Spiele   " : g_filter == 1 ? " Zeigen: alle   " : " Zeigen: aktive   ") + kY +
                         " Alle aktualisieren   " + kPlus + " Beenden";
     g_r.text(hints, 28, fy + 14, 20, cText);
     if (!g_status.empty() && armGetSystemTick() < g_statusUntil) {
@@ -605,10 +622,10 @@ int main(int, char**) {
         if (step & HidNpadButton_AnyRight) move(kRows);
         if ((down & HidNpadButton_A) && !g_view.empty()) {
             toggle(g_games[g_view[g_cursor]], pad);
-            if (g_onlyOn) rebuildView();
+            if (g_filter == 2) rebuildView();
         }
         if (down & HidNpadButton_X) {
-            g_onlyOn = !g_onlyOn;
+            g_filter = (g_filter + 1) % 3;
             g_cursor = g_scroll = 0;
             rebuildView();
         }
