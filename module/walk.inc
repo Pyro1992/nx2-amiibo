@@ -81,15 +81,27 @@ static u32 gnuHashCount(const Module* m, u64 gh) {
 }
 
 static int s_parseFail;
-static bool parseModule(u64 base, u64 end, Module* m) {
+/// MOD0 of a module whose text starts at base. Its text can be execute-only (OoT's main):
+/// then MOD0 is looked for at the start of the module's first readable region after it.
+static u64 findMod0(u64 base, u64 firstRo) {
+    if (readable(base, 8)) {
+        const u32 off = *(const u32*)(base + 4);
+        const u64 mod0 = base + off;
+        if (off && readable(mod0, 8) && memcmp((const void*)mod0, "MOD0", 4) == 0) return mod0;
+    }
+    if (firstRo && readable(firstRo, 0x400))
+        for (u64 a = firstRo; a < firstRo + 0x400; a += 4)
+            if (memcmp((const void*)a, "MOD0", 4) == 0) return a;
+    return 0;
+}
+
+static bool parseModule(u64 base, u64 end, u64 firstRo, Module* m) {
     s_parseFail = 0;
     memset(m, 0, sizeof(*m));
     m->base = base;
     m->end = end;
-    if (!readable(base, 8)) return false;
-    const u32 mod0Off = *(const u32*)(base + 4);
-    const u64 mod0 = base + mod0Off;
-    if (mod0Off == 0 || !readable(mod0, 8) || memcmp((const void*)mod0, "MOD0", 4) != 0) { s_parseFail = 1; return false; }
+    const u64 mod0 = findMod0(base, firstRo);
+    if (!mod0) { s_parseFail = 1; return false; }
     const s32 dynOff = *(const s32*)(mod0 + 4);
     const Dyn* dyn = (const Dyn*)(mod0 + dynOff);
     u64 hash = 0, gnuhash = 0;
@@ -126,13 +138,6 @@ static const char* symName(const Module* m, u32 idx) {
     return off < m->strsz ? m->str + off : NULL;
 }
 
-/// base starts a module: the word at +4 locates MOD0
-static bool looksLikeModule(u64 base) {
-    if (!readable(base, 8)) return false;
-    const u32 off = *(const u32*)(base + 4);
-    return off && off < 0x10000000 && readable(base + off, 4) && memcmp((const void*)(base + off), "MOD0", 4) == 0;
-}
-
 /// The modules mapped in this process: each starts a CodeStatic read-execute region.
 static void findModules(void) {
     // the heap, alias and stack regions hold no module: each is passed in one step
@@ -161,20 +166,23 @@ static void findModules(void) {
         if (R_FAILED(svcQueryMemory(&mi, &pi, addr))) break;
         // A module's text: read-execute, whatever state the kernel calls it (the
         // Switch 2's may differ from Switch 1's CodeStatic). parseModule checks MOD0.
-        if ((mi.perm & 7) == Perm_Rx && mi.type != MemType_Unmapped) {
-            // the module's whole range: its text, then rodata and data, up to the next gap
-            u64 end = mi.addr + mi.size;
+        if ((mi.perm & Perm_X) && mi.type != MemType_Unmapped) {
+            // the module's whole range: its text (one or more executable blocks, readable or
+            // execute-only), then rodata and data, up to the next gap or the next text
+            u64 end = mi.addr + mi.size, firstRo = 0;
             for (int j = 0; j < 64; j++) {
                 MemoryInfo n;
                 if (R_FAILED(svcQueryMemory(&n, &pi, end))) break;
                 if (n.type == MemType_Unmapped || (n.perm & 7) == Perm_None) break;
-                // the next module's text, mapped right after; a large module's own text can
-                // come in several blocks, which have no MOD0 at their start
-                if ((n.perm & 7) == Perm_Rx && looksLikeModule(n.addr)) break;
-                if (((n.perm & Perm_X) && (n.perm & 7) != Perm_Rx) || n.size > 0x40000000) break;
+                if (n.perm & Perm_X) {
+                    if (firstRo) break;   // the next module's text
+                } else if (!firstRo) {
+                    firstRo = n.addr;
+                }
+                if (n.size > 0x40000000) break;
                 end = n.addr + n.size;
             }
-            const bool ok = parseModule(mi.addr, end, &s_mods[s_nmods]);
+            const bool ok = parseModule(mi.addr, end, firstRo, &s_mods[s_nmods]);
             const u32 c = g_block.cand_used;
             if (c < sizeof(g_block.cand) / sizeof(g_block.cand[0])) {
                 g_block.cand[c].base = mi.addr;

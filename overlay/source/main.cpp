@@ -361,6 +361,45 @@ void notify(const std::string& text) {
 
 std::string g_lastPlaced;
 
+/// The module's diagnostics as text in sdmc:/config/nx2-amiibo/diag.txt, when they change
+void writeDiag(const Nx2AmiiboBlock& b) {
+    static std::string last;
+    std::string t;
+    char l[160];
+    u64 tid = 0;
+    pmdmntGetProgramId(&tid, g_link.pid);
+    std::snprintf(l, sizeof(l), "game %016lX status %02X hooked %u fail %u modules %u served %u\n", tid, b.status,
+                  b.hooked_slots, b.fail_step, b.modules, b.served);
+    t += l;
+    std::snprintf(l, sizeof(l), "defs %06X imports %06X os %02X state %u\n", b.defs_found, b.imports_seen, b.os_found,
+                  b.game_state);
+    t += l;
+    for (int i = 0; i < 3; i++) {
+        std::snprintf(l, sizeof(l), "skip%d %010lX-%010lX\n", i, b.skip[i][0], b.skip[i][1]);
+        t += l;
+    }
+    for (u32 i = 0; i < b.cand_used && i < 12; i++) {
+        const auto& c = b.cand[i];
+        std::snprintf(l, sizeof(l), "cand%u base %010lX size %uK result %u nsym %u tables %u\n", i, c.base, c.size_kb,
+                      c.result, c.nsym, c.tables);
+        t += l;
+    }
+    t += "calls";
+    for (int i = 0; i < NX2C_Count; i++) {
+        std::snprintf(l, sizeof(l), " %u", b.calls[i]);
+        t += l;
+    }
+    t += "\n";
+    if (t == last) return;
+    last = t;
+    mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:/config/nx2-amiibo", 0777);
+    if (FILE* f = std::fopen("sdmc:/config/nx2-amiibo/diag.txt", "w")) {
+        std::fwrite(t.data(), 1, t.size(), f);
+        std::fclose(f);
+    }
+}
+
 class AmiiboGui : public tsl::Gui {
     tsl::elm::ListItem* m_status = nullptr;
     tsl::elm::ListItem* m_info = nullptr;
@@ -440,6 +479,7 @@ public:
             return;
         }
         m_status->setValue(statusText(c, &b));
+        if (c == Conn::Ok) writeDiag(b);
         if (c == Conn::Ok && b.area_dirty_seq != b.area_saved_seq) {
             u64 tid = 0;
             pmdmntGetProgramId(&tid, g_link.pid);
@@ -463,7 +503,7 @@ public:
             for (u32 i = 0; i < 12; i++) {
                 if (i >= b.cand_used) { m_cand[i]->setValue("-"); continue; }
                 const auto& c = b.cand[i];
-                std::snprintf(t, sizeof(t), "%010lX %uK E%u S%u T%u", c.base, c.size_kb, c.result, c.nsym, c.tables);
+                std::snprintf(t, sizeof(t), "%lX E%u S%u T%u", c.base & 0xFFFFFF, c.result, c.nsym, c.tables);
                 m_cand[i]->setValue(t);
             }
         } else {
