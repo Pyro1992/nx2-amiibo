@@ -190,36 +190,6 @@ bool saveArea(const Nx2AmiiboBlock& b, u64 programId) {
     return true;
 }
 
-std::vector<Amiibo> listAmiibo() {
-    std::vector<Amiibo> v;
-    if (DIR* d = opendir(kDir)) {
-        while (dirent* e = readdir(d)) {
-            if (e->d_name[0] == '.') continue;
-            Amiibo a;
-            if (loadAmiibo(e->d_name, a)) {
-                v.push_back(a);
-                continue;
-            }
-            // a series folder (AmiiboGenerator's layout): its amiibo one level down
-            const std::string sub = std::string(kDir) + "/" + e->d_name;
-            if (DIR* d2 = opendir(sub.c_str())) {
-                while (dirent* e2 = readdir(d2)) {
-                    if (e2->d_name[0] == '.') continue;
-                    Amiibo b;
-                    if (loadAmiibo(std::string(e->d_name) + "/" + e2->d_name, b)) v.push_back(b);
-                }
-                closedir(d2);
-            }
-        }
-        closedir(d);
-    }
-    std::sort(v.begin(), v.end(), [](const Amiibo& x, const Amiibo& y) {
-        if (x.group != y.group) return x.group.empty() || (!y.group.empty() && strcasecmp(x.group.c_str(), y.group.c_str()) < 0);
-        return strcasecmp(x.name.c_str(), y.name.c_str()) < 0;
-    });
-    return v;
-}
-
 // ---------------------------------------------------------------- the game's module
 
 struct Link {
@@ -422,10 +392,106 @@ void writeDiag(const Nx2AmiiboBlock& b) {
     }
 }
 
+struct Folder {
+    std::string rel;     // series folder, "" = the amiibo directly in kDir
+    std::string label;
+    int count = 0;
+};
+
+bool hasJson(const std::string& dir) {
+    struct stat st;
+    return stat((dir + "/amiibo.json").c_str(), &st) == 0;
+}
+
+/// The folders of kDir: one per series folder, plus "Eigene" for the amiibo lying directly in it.
+/// Only directory names are read here, no amiibo.json: fast with hundreds of amiibo.
+std::vector<Folder> listFolders() {
+    std::vector<Folder> v;
+    Folder own{"", "Eigene (eingescannt)", 0};
+    if (DIR* d = opendir(kDir)) {
+        while (dirent* e = readdir(d)) {
+            if (e->d_name[0] == '.') continue;
+            const std::string dir = std::string(kDir) + "/" + e->d_name;
+            if (hasJson(dir)) {
+                own.count++;
+                continue;
+            }
+            Folder f{e->d_name, e->d_name, 0};
+            if (DIR* d2 = opendir(dir.c_str())) {
+                while (dirent* e2 = readdir(d2))
+                    if (e2->d_name[0] != '.') f.count++;
+                closedir(d2);
+            }
+            if (f.count) v.push_back(f);
+        }
+        closedir(d);
+    }
+    std::sort(v.begin(), v.end(), [](const Folder& x, const Folder& y) { return strcasecmp(x.label.c_str(), y.label.c_str()) < 0; });
+    if (own.count) v.insert(v.begin(), own);
+    return v;
+}
+
+/// The amiibo of one folder
+std::vector<Amiibo> listIn(const std::string& rel) {
+    std::vector<Amiibo> v;
+    const std::string dir = rel.empty() ? std::string(kDir) : std::string(kDir) + "/" + rel;
+    if (DIR* d = opendir(dir.c_str())) {
+        while (dirent* e = readdir(d)) {
+            if (e->d_name[0] == '.') continue;
+            Amiibo a;
+            if (loadAmiibo(rel.empty() ? std::string(e->d_name) : rel + "/" + e->d_name, a)) v.push_back(a);
+        }
+        closedir(d);
+    }
+    std::sort(v.begin(), v.end(), [](const Amiibo& x, const Amiibo& y) { return strcasecmp(x.name.c_str(), y.name.c_str()) < 0; });
+    return v;
+}
+
+Amiibo g_last;
+bool g_haveLast = false;
+
+void placeAndTell(const Amiibo& a) {
+    if (place(a)) {
+        g_lastPlaced = a.name;
+        g_placedFolder = a.folder;
+        g_last = a;
+        g_haveLast = true;
+        notify(a.name + " aufgelegt");
+    } else {
+        notify("Kein Spiel mit Amiibo-Modul");
+    }
+}
+
+class FolderGui : public tsl::Gui {
+    std::string m_rel, m_label;
+
+public:
+    FolderGui(std::string rel, std::string label) : m_rel(std::move(rel)), m_label(std::move(label)) {}
+
+    tsl::elm::Element* createUI() override {
+        auto* frame = new tsl::elm::OverlayFrame(m_label, "NX2 Amiibo");
+        auto* list = new tsl::elm::List();
+        const std::vector<Amiibo> all = listIn(m_rel);
+        list->addItem(new tsl::elm::CategoryHeader(std::to_string(all.size()) + " amiibo  \uE0E0 auflegen  \uE0E1 zurück"));
+        for (const auto& a : all) {
+            auto* item = new tsl::elm::ListItem(a.name);
+            item->setClickListener([a](u64 keys) {
+                if (!(keys & KEY_A)) return false;
+                placeAndTell(a);
+                return true;
+            });
+            list->addItem(item);
+        }
+        if (all.empty()) list->addItem(new tsl::elm::ListItem("Leer", "", true));
+        frame->setContent(list);
+        return frame;
+    }
+};
+
 class AmiiboGui : public tsl::Gui {
     tsl::elm::ListItem* m_status = nullptr;
     tsl::elm::ListItem* m_info = nullptr;
-    tsl::elm::ListItem* m_diag = nullptr;
+    tsl::elm::ListItem* m_last = nullptr;
     u64 m_next = 0;
 
 public:
@@ -439,6 +505,15 @@ public:
         m_info = new tsl::elm::ListItem("Gelesen", "-");
         list->addItem(m_info);
 
+        m_last = new tsl::elm::ListItem("Nochmal auflegen", g_haveLast ? g_last.name : "-");
+        m_last->setClickListener([this](u64 keys) {
+            if (!(keys & KEY_A)) return false;
+            if (g_haveLast) placeAndTell(g_last);
+            else notify("Noch keins aufgelegt");
+            m_next = 0;
+            return true;
+        });
+        list->addItem(m_last);
 
         auto* remove = new tsl::elm::ListItem("Amiibo entfernen");
         remove->setClickListener([this](u64 keys) {
@@ -455,26 +530,14 @@ public:
         });
         list->addItem(keep);
 
-        const std::vector<Amiibo> all = listAmiibo();
-        list->addItem(new tsl::elm::CategoryHeader("Amiibos (" + std::to_string(all.size()) + ")  \uE0E0 auflegen"));
-        if (all.empty()) list->addItem(new tsl::elm::ListItem("Keine in sdmc:/emuiibo/amiibo", "", true));
-        std::string group = "\x01";
-        for (const auto& a : all) {
-            if (a.group != group) {
-                group = a.group;
-                if (!group.empty()) list->addItem(new tsl::elm::CategoryHeader(group));
-            }
-            auto* item = new tsl::elm::ListItem(a.name);
-            item->setClickListener([this, a](u64 keys) {
+        const std::vector<Folder> folders = listFolders();
+        list->addItem(new tsl::elm::CategoryHeader("Ordner  \uE0E0 öffnen"));
+        if (folders.empty()) list->addItem(new tsl::elm::ListItem("Keine in sdmc:/emuiibo/amiibo", "", true));
+        for (const auto& f : folders) {
+            auto* item = new tsl::elm::ListItem(f.label, std::to_string(f.count));
+            item->setClickListener([f](u64 keys) {
                 if (!(keys & KEY_A)) return false;
-                if (place(a)) {
-                    g_lastPlaced = a.name;
-                    g_placedFolder = a.folder;
-                    notify(a.name + " aufgelegt");
-                } else {
-                    notify("Kein Spiel mit Amiibo-Modul");
-                }
-                m_next = 0;
+                tsl::changeTo<FolderGui>(f.rel, f.label);
                 return true;
             });
             list->addItem(item);
@@ -494,6 +557,7 @@ public:
             return;
         }
         m_status->setValue(statusText(c, &b));
+        if (m_last) m_last->setValue(g_haveLast ? g_last.name : "-");
         if (c == Conn::Ok) writeDiag(b);
         if (c == Conn::Ok && b.area_dirty_seq != b.area_saved_seq) {
             u64 tid = 0;
