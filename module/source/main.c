@@ -117,6 +117,7 @@ static volatile bool s_detecting[MAX_DEV];
 static volatile bool s_tagOn;             // virtual tag on the reader
 static volatile bool s_mounted;
 static volatile u64 s_removeAt;           // tick: take the tag off (after the game read it)
+static volatile int s_removedDev = -1;     // the virtual tag was lifted off this reader: "removed"
 
 static OsThread s_thread;
 static u8 s_stack[0x4000] __attribute__((aligned(0x1000)));
@@ -147,6 +148,7 @@ static void signal(void* ev) {
 }
 
 static void tagOn(void) {
+    s_removedDev = -1;
     const int d = s_vdev >= 0 ? s_vdev : 0;
     s_vdev = d;
     s_tagOn = true;
@@ -159,6 +161,9 @@ static void tagOn(void) {
 
 static void tagOff(void) {
     if (!s_tagOn) return;
+    // as on a real reader: after the tag is lifted it reads "removed" (Deactive) until the
+    // game starts or stops detection again, not "searching"
+    if (s_vdev >= 0 && s_detecting[s_vdev]) s_removedDev = s_vdev;
     s_tagOn = false;
     s_mounted = false;
     s_removeAt = 0;
@@ -271,6 +276,7 @@ static u32 hStartDetection(const DeviceHandle* h) {
     u32 rc = 0;
     if (!isFake(h)) rc = (u32)s_real[F_StartDetection]((u64)h, 0, 0, 0);
     if (i >= 0) {
+        if (i == s_removedDev) s_removedDev = -1;
         if (rc == 0 || (s_tagOn && i == s_vdev)) s_detecting[i] = true;
         setStatus(NX2AMIIBO_DETECTING, true);
         // an amiibo placed before the game looked for one
@@ -290,6 +296,7 @@ static u32 hStopDetection(const DeviceHandle* h) {
     if (!isFake(h)) rc = (u32)s_real[F_StopDetection]((u64)h, 0, 0, 0);
     if (i >= 0) {
         s_detecting[i] = false;
+        if (i == s_removedDev) s_removedDev = -1;
         if (i == s_vdev && s_tagOn) {
             // detection ends: the game is done with it. A tapped amiibo is off now;
             // one that stays is shown again at the next StartDetection.
@@ -309,7 +316,9 @@ static u32 hGetDeviceState(const DeviceHandle* h) {
     g_block.calls[NX2C_GetDeviceState]++;
     u32 st;
     const int i = devIndex(h);
-    if (virtualFor(h)) {
+    if (i >= 0 && i == s_removedDev && !s_tagOn && s_detecting[i]) {
+        st = StateDeactive;
+    } else if (virtualFor(h)) {
         if (!s_detecting[i < 0 ? 0 : i]) st = StateInit;
         else if (!s_tagOn) st = StateSearch;
         else st = s_mounted ? StateMount : StateActive;
