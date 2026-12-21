@@ -289,7 +289,9 @@ void loadGames() {
         for (s32 i = 0; i < count; i++) ids.push_back(recs[i].application_id);
         offset += count;
     }
-    auto* cd = (NsApplicationControlData*)malloc(sizeof(NsApplicationControlData));
+    // Switch 2 games carry bigger icons than NsApplicationControlData's 128 KB (a cut JPEG does not decode): 2 MB.
+    constexpr size_t kControlBytes = 2u << 20;
+    auto* cd = (NsApplicationControlData*)malloc(kControlBytes);
     for (size_t i = 0; i < ids.size(); i++) {
         Game g;
         g.appId = ids[i];
@@ -298,13 +300,13 @@ void loadGames() {
         g.dir = d;
         g.amiibo = amiiboCount(ids[i]);
         u64 size = 0;
-        if (cd && (R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, ids[i], cd, sizeof(*cd), &size)) ||
-                   R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_CacheOnly, ids[i], cd, sizeof(*cd), &size))) &&
+        if (cd && (R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, ids[i], cd, kControlBytes, &size)) ||
+                   R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_CacheOnly, ids[i], cd, kControlBytes, &size))) &&
             size >= sizeof(NacpStruct)) {
             g.name = nacpName(cd->nacp);
             if (size > sizeof(NacpStruct)) {
                 int w, h, ch;
-                unsigned char* px = stbi_load_from_memory(cd->icon, (int)std::min<u64>(size - sizeof(NacpStruct), sizeof(cd->icon)), &w, &h, &ch, 4);
+                unsigned char* px = stbi_load_from_memory(cd->icon, (int)std::min<u64>(size - sizeof(NacpStruct), kControlBytes - sizeof(NacpStruct)), &w, &h, &ch, 4);
                 if (px) {
                     g.icon = shrink(px, w, h, 160);
                     stbi_image_free(px);
