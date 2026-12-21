@@ -24,6 +24,11 @@
 
 #include "nx2amiibo_block.h"
 
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO_WRITE
+#include "stb_image.h"
+
 namespace {
 
 constexpr const char* kDir = "sdmc:/emuiibo/amiibo";
@@ -462,6 +467,83 @@ void placeAndTell(const Amiibo& a) {
     }
 }
 
+// ---------------------------------------------------------------- icons
+
+constexpr int kIcon = 40;
+
+/// The picture of an amiibo: amiibo.png in its folder (AmiiboGenerator with pictures on), else
+/// the generator's picture cache by id
+std::string pictureOf(const Amiibo& a) {
+    std::string p = std::string(kDir) + "/" + a.folder + "/amiibo.png";
+    struct stat st;
+    if (stat(p.c_str(), &st) == 0) return p;
+    const u8* m = a.fill.model;
+    char id[24];
+    std::snprintf(id, sizeof(id), "%02x%02x%02x%02x%02x%02x%02x02", m[0], m[1], m[2], m[6], m[5], m[4], m[3]);
+    p = std::string("sdmc:/emuiibo/.images/") + id + ".png";
+    return stat(p.c_str(), &st) == 0 ? p : std::string();
+}
+
+/// A list item with the amiibo's picture at its right end, loaded when it is first drawn
+class AmiiboItem : public tsl::elm::ListItem {
+    std::string m_pic;
+    std::vector<u8> m_px;     // kIcon x kIcon RGBA8888
+    bool m_tried = false;
+
+public:
+    static inline u64 s_frameTick = 0;
+    static inline int s_budget = 0;
+
+    AmiiboItem(const Amiibo& a) : ListItem(a.name), m_pic(pictureOf(a)) {}
+
+    void draw(tsl::gfx::Renderer* r) override {
+        ListItem::draw(r);
+        if (!m_tried && !m_pic.empty()) {
+            const u64 now = armGetSystemTick();
+            if (now != s_frameTick && now - s_frameTick > armGetSystemTickFreq() / 100) {
+                s_frameTick = now;
+                s_budget = 1;   // one picture per frame
+            }
+            if (s_budget > 0) {
+                s_budget--;
+                m_tried = true;
+                load();
+            }
+        }
+        if (!m_px.empty()) {
+            const s32 x = getX() + getWidth() - 19 - kIcon, y = getY() + (getHeight() - kIcon) / 2;
+            r->drawBitmapScaled8888(x, y, kIcon, kIcon, m_px.data(), kIcon, kIcon);
+        }
+    }
+
+private:
+    void load() {
+        int w, h, ch;
+        unsigned char* d = stbi_load(m_pic.c_str(), &w, &h, &ch, 4);
+        if (!d) return;
+        m_px.assign(kIcon * kIcon * 4, 0);
+        // fit into the square, keep the aspect ratio, box filter
+        const float s = std::max((float)w / kIcon, (float)h / kIcon);
+        const int dw = std::max(1, (int)(w / s)), dh = std::max(1, (int)(h / s));
+        const int ox = (kIcon - dw) / 2, oy = (kIcon - dh) / 2;
+        for (int y = 0; y < dh; y++)
+            for (int x = 0; x < dw; x++) {
+                const int x0 = (int)(x * s), x1 = std::max(x0 + 1, (int)((x + 1) * s));
+                const int y0 = (int)(y * s), y1 = std::max(y0 + 1, (int)((y + 1) * s));
+                unsigned acc[4] = {0, 0, 0, 0}, n = 0;
+                for (int yy = y0; yy < y1 && yy < h; yy++)
+                    for (int xx = x0; xx < x1 && xx < w; xx++) {
+                        const unsigned char* p = d + (yy * w + xx) * 4;
+                        for (int c = 0; c < 4; c++) acc[c] += p[c];
+                        n++;
+                    }
+                u8* o = &m_px[((oy + y) * kIcon + ox + x) * 4];
+                for (int c = 0; c < 4; c++) o[c] = n ? (u8)(acc[c] / n) : 0;
+            }
+        stbi_image_free(d);
+    }
+};
+
 class FolderGui : public tsl::Gui {
     std::string m_rel, m_label;
 
@@ -474,7 +556,7 @@ public:
         const std::vector<Amiibo> all = listIn(m_rel);
         list->addItem(new tsl::elm::CategoryHeader(std::to_string(all.size()) + " amiibo  \uE0E0 auflegen  \uE0E1 zurück"));
         for (const auto& a : all) {
-            auto* item = new tsl::elm::ListItem(a.name);
+            auto* item = new AmiiboItem(a);
             item->setClickListener([a](u64 keys) {
                 if (!(keys & KEY_A)) return false;
                 placeAndTell(a);
