@@ -436,6 +436,19 @@ bool hasJson(const std::string& dir) {
 
 /// The folders of kDir: one per series folder, plus "Eigene" for the amiibo lying directly in it.
 /// Only directory names are read here, no amiibo.json: fast with hundreds of amiibo.
+std::vector<Folder> listFolders();
+
+/// Set each time the overlay is shown: the main page then checks whether the folders changed
+/// (amiibo created, scanned or downloaded in the app while the overlay was hidden).
+bool g_recheck = false;
+
+/// Folder names and counts in one string, to see whether the list on the main page is stale
+std::string folderSig(const std::vector<Folder>& v) {
+    std::string sig;
+    for (const auto& f : v) sig += f.rel + '\x1f' + std::to_string(f.count) + '\x1e';
+    return sig;
+}
+
 std::vector<Folder> listFolders() {
     std::vector<Folder> v;
     Folder own{"", L("Eigene (eingescannt)", "Own (scanned)"), 0};
@@ -603,6 +616,7 @@ public:
 };
 
 class AmiiboGui : public tsl::Gui {
+    std::string m_sig;   // folderSig of the folders listed below
     tsl::elm::ListItem* m_status = nullptr;
     tsl::elm::ListItem* m_info = nullptr;
     tsl::elm::ListItem* m_last = nullptr;
@@ -649,6 +663,7 @@ public:
         list->addItem(keep);
 
         const std::vector<Folder> folders = listFolders();
+        m_sig = folderSig(folders);
         list->addItem(new tsl::elm::CategoryHeader(L("Ordner  \uE0E0 öffnen", "Folders  \uE0E0 open")));
         if (folders.empty()) list->addItem(new tsl::elm::ListItem(L("Keine in sdmc:/emuiibo/amiibo", "None in sdmc:/emuiibo/amiibo"), "", true));
         for (const auto& f : folders) {
@@ -665,6 +680,13 @@ public:
     }
 
     void update() override {
+        if (g_recheck) {
+            g_recheck = false;
+            if (folderSig(listFolders()) != m_sig) {
+                tsl::swapTo<AmiiboGui>();   // the folders changed: build the page again
+                return;
+            }
+        }
         const u64 now = armGetSystemTick();
         if (now < m_next) return;
         m_next = now + armGetSystemTickFreq();
@@ -703,6 +725,7 @@ public:
         initLanguage();
         pmdmntInitialize();
     }
+    void onShow() override { g_recheck = true; }
     void onHide() override { dropGame(); }
     void exitServices() override {
         closeLink();
