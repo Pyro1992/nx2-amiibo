@@ -27,6 +27,7 @@
 namespace {
 
 constexpr const char* kDir = "sdmc:/emuiibo/amiibo";
+std::string g_placedFolder;   // the full folder of the amiibo placed last (the block holds 47 bytes of it)
 
 // ---------------------------------------------------------------- amiibo files
 
@@ -218,8 +219,6 @@ std::vector<Amiibo> listAmiibo() {
     });
     return v;
 }
-
-std::string g_placedFolder;   // the full folder of the amiibo placed last (the block holds 47 bytes of it)
 
 // ---------------------------------------------------------------- the game's module
 
