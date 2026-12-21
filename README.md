@@ -1,5 +1,8 @@
 # NX2 Amiibo
 
+> [!CAUTION]
+> **Experimental repo:** Under construction – not ready for daily usage yet.
+
 **Virtual amiibo for the Nintendo Switch 2**, running under
 [kaiHEN](https://github.com/ouncebrew/kaihen). Works in Switch 1 and Switch 2 games.
 One app to collect, create and scan amiibo and to switch the game module on per game,
@@ -55,8 +58,9 @@ No Nintendo keys or data are needed or included; real amiibo `.bin` dumps are no
 ## Requirements
 
 - Nintendo Switch 2 with kaiHEN
-- For the overlay: a Switch 2 build of Ultrahand
-- Internet (optional): figure pictures and updates
+- For the overlay: a Switch 2 build of Ultrahand (not release-ready yet – or build it from source yourself)
+- Internet (optional): For images/covers and updates.
+> **⚠️ WARNING:** Never connect via Wi-Fi or LAN without **90DNS** enabled and **IPv6** disabled! *Keep in mind that 90DNS may not be 100% safe – use at your own risk.*
 
 ## Install
 
@@ -72,13 +76,6 @@ game asks for an amiibo, pick a folder and a figure, A places it.
 
 Updates: the app checks this repository's latest release at start (can be switched off in
 the settings). A release needs the files `nx2-amiibo.nro` and `nx2-amiibo.ovl`.
-
-## Deutsch (kurz)
-
-Virtuelle amiibo für die Switch 2 (kaiHEN), für Switch-1- und Switch-2-Spiele. Die App hat
-die Reiter Sammlung (mit Vitrine), Generator, Scannen und Spiele; + öffnet die
-Einstellungen (Sprache, Updates, Bilder, Beenden). Das Overlay legt im Spiel ein amiibo auf.
-Installation wie oben: NRO nach `switch/nx2-amiibo/`, Overlay nach `switch/.overlays/`.
 
 ## Building
 
