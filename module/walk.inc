@@ -32,13 +32,23 @@ typedef struct {
 static Module s_mods[MAX_MODULES];
 static int s_nmods;
 
-/// [addr, addr + size) lies in readable memory of one mapping
+/// [addr, addr + size) lies in readable memory (one or more mappings in a row: a large
+/// module's rodata can be mapped in several blocks)
 static bool readable(u64 addr, u64 size) {
-    MemoryInfo mi;
-    u32 pi;
-    if (R_FAILED(svcQueryMemory(&mi, &pi, addr))) return false;
-    if (!(mi.perm & Perm_R)) return false;
-    return addr + size <= mi.addr + mi.size && addr + size >= addr;
+    const u64 end = addr + size;
+    if (end < addr) return false;
+    u64 at = addr;
+    for (int guard = 0; guard < 64; guard++) {
+        MemoryInfo mi;
+        u32 pi;
+        if (R_FAILED(svcQueryMemory(&mi, &pi, at))) return false;
+        if (!(mi.perm & Perm_R) || mi.type == MemType_Unmapped) return false;
+        const u64 next = mi.addr + mi.size;
+        if (next >= end) return true;
+        if (next <= at) return false;
+        at = next;
+    }
+    return false;
 }
 
 static bool writable(u64 addr, u64 size) {
@@ -113,6 +123,13 @@ static const char* symName(const Module* m, u32 idx) {
     return off < m->strsz ? m->str + off : NULL;
 }
 
+/// base starts a module: the word at +4 locates MOD0
+static bool looksLikeModule(u64 base) {
+    if (!readable(base, 8)) return false;
+    const u32 off = *(const u32*)(base + 4);
+    return off && off < 0x10000000 && readable(base + off, 4) && memcmp((const void*)(base + off), "MOD0", 4) == 0;
+}
+
 /// The modules mapped in this process: each starts a CodeStatic read-execute region.
 static void findModules(void) {
     // the heap, alias and stack regions hold no module: each is passed in one step
@@ -142,12 +159,14 @@ static void findModules(void) {
         if ((mi.perm & 7) == Perm_Rx && mi.type != MemType_Unmapped) {
             // the module's whole range: its text, then rodata and data, up to the next gap
             u64 end = mi.addr + mi.size;
-            for (int j = 0; j < 8; j++) {
+            for (int j = 0; j < 64; j++) {
                 MemoryInfo n;
                 if (R_FAILED(svcQueryMemory(&n, &pi, end))) break;
                 if (n.type == MemType_Unmapped || (n.perm & 7) == Perm_None) break;
-                if ((n.perm & 7) == Perm_Rx) break;   // the next module's text, mapped right after
-                if ((n.perm & Perm_X) || n.size > 0x40000000) break;
+                // the next module's text, mapped right after; a large module's own text can
+                // come in several blocks, which have no MOD0 at their start
+                if ((n.perm & 7) == Perm_Rx && looksLikeModule(n.addr)) break;
+                if (((n.perm & Perm_X) && (n.perm & 7) != Perm_Rx) || n.size > 0x40000000) break;
                 end = n.addr + n.size;
             }
             if (parseModule(mi.addr, end, &s_mods[s_nmods])) s_nmods++;

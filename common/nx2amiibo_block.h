@@ -21,7 +21,8 @@ enum {
     NX2C_Initialize, NX2C_Finalize, NX2C_ListDevices, NX2C_StartDetection, NX2C_StopDetection,
     NX2C_GetDeviceState, NX2C_Mount, NX2C_Unmount, NX2C_GetModelInfo, NX2C_GetTagInfo,
     NX2C_GetCommonInfo, NX2C_AttachActivate, NX2C_AttachDeactivate, NX2C_GetNpadId,
-    NX2C_Activated, NX2C_Deactivated, NX2C_Count
+    NX2C_Activated, NX2C_Deactivated, NX2C_GetRegisterInfo, NX2C_OpenArea, NX2C_GetArea,
+    NX2C_SetArea, NX2C_Flush, NX2C_CreateArea, NX2C_Count
 };
 
 typedef struct Nx2AmiiboBlock {
@@ -54,4 +55,19 @@ typedef struct Nx2AmiiboBlock {
     uint32_t imports_seen;    // bit per hook: some module imports it
     uint32_t os_found;        // bit 0..5: nn::os functions bound
     uint32_t fail_step;       // 0 ok, 1 nfp missing, 2 nn::os missing, 3 nothing patched
+    // owner (overlay): only for a figure with a Mii (registered); else "not registered"
+    uint8_t has_mii;
+    uint8_t font_region;
+    uint16_t reg_year;
+    uint8_t reg_month, reg_day;
+    uint8_t _pad3[2];
+    uint8_t mii[0x58];        // nn::mii::CharInfo
+    char nickname[44];        // UTF-8, at most 40 bytes used
+    // the game's save data on the figure (application area)
+    uint32_t area_exists;     // overlay on place; module on create
+    uint32_t area_access_id;
+    uint32_t area_dirty_seq;  // (module) bumped when the game wrote it (Flush / Create / Recreate)
+    uint32_t area_saved_seq;  // (overlay) the dirty_seq it saved to the SD card
+    uint64_t area_program_id; // (overlay) the game that wrote it
+    uint8_t area[0xD8];
 } Nx2AmiiboBlock;

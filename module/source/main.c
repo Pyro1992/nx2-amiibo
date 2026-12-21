@@ -87,12 +87,17 @@ enum { StateInit = 0, StateSearch = 1, StateActive = 2, StateDeactive = 3, State
 // nfp results (module 115), as emuiibo returns them
 #define ResultDeviceNotFound MAKERESULT(115, 64)
 #define ResultNeedRestart MAKERESULT(115, 96)
+#define ResultAreaNeedsToBeCreated MAKERESULT(115, 128)
+#define ResultNotRegistered MAKERESULT(115, 120)
+#define ResultAccessIdMisMatch MAKERESULT(115, 152)
+#define ResultAreaAlreadyCreated MAKERESULT(115, 168)
 
 typedef u64 (*Fn)(u64, u64, u64, u64);
 enum {
     F_Initialize, F_Finalize, F_ListDevices, F_StartDetection, F_StopDetection, F_GetDeviceState,
     F_Mount3, F_Mount2, F_Unmount, F_GetModelInfo, F_GetTagInfo, F_GetCommonInfo,
-    F_AttachActivate, F_AttachDeactivate, F_GetNpadId, F_Count
+    F_AttachActivate, F_AttachDeactivate, F_GetNpadId, F_GetRegisterInfo, F_OpenArea, F_GetArea,
+    F_SetArea, F_Flush, F_CreateArea, F_RecreateArea, F_Count
 };
 static Fn s_real[F_Count];
 
@@ -317,8 +322,11 @@ static u32 hGetDeviceState(const DeviceHandle* h) {
     return st;
 }
 
+static volatile bool s_areaOpen;
+
 static u32 mountCommon(const DeviceHandle* h) {
     s_mounted = true;
+    s_areaOpen = false;
     setStatus(NX2AMIIBO_MOUNTED, true);
     (void)h;
     return 0;
@@ -401,6 +409,97 @@ static u32 hGetNpadId(u32* out, const DeviceHandle* h) {
     return (u32)s_real[F_GetNpadId]((u64)out, (u64)h, 0, 0);
 }
 
+static u32 hGetRegisterInfo(u8* out, const DeviceHandle* h) {
+    g_block.calls[NX2C_GetRegisterInfo]++;
+    if (virtualFor(h)) {
+        if (!s_mounted) return ResultNeedRestart;
+        if (!g_block.has_mii) return ResultNotRegistered;   // like an unregistered real figure
+        memset(out, 0, 0x100);
+        for (int k = 0; k < 0x58; k++) out[k] = g_block.mii[k];
+        *(u16*)(out + 0x58) = g_block.reg_year ? g_block.reg_year : 2024;
+        out[0x5A] = g_block.reg_month ? g_block.reg_month : 1;
+        out[0x5B] = g_block.reg_day ? g_block.reg_day : 1;
+        for (int k = 0; k < 40 && g_block.nickname[k]; k++) out[0x5C + k] = (u8)g_block.nickname[k];
+        out[0x5C + 41] = g_block.font_region;
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_GetRegisterInfo]((u64)out, (u64)h, 0, 0);
+}
+
+static u32 hOpenArea(const DeviceHandle* h, u32 accessId) {
+    g_block.calls[NX2C_OpenArea]++;
+    if (virtualFor(h)) {
+        if (!s_mounted) return ResultNeedRestart;
+        if (!g_block.area_exists) return ResultAreaNeedsToBeCreated;
+        if (g_block.area_access_id != accessId) return ResultAccessIdMisMatch;
+        s_areaOpen = true;
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_OpenArea]((u64)h, accessId, 0, 0);
+}
+
+static u32 hGetArea(u8* buf, u64* outSize, const DeviceHandle* h, u64 size) {
+    g_block.calls[NX2C_GetArea]++;
+    if (virtualFor(h)) {
+        if (!s_mounted || !s_areaOpen) return ResultNeedRestart;
+        const u64 n = size < 0xD8 ? size : 0xD8;
+        for (u64 k = 0; k < n; k++) buf[k] = g_block.area[k];
+        if (outSize) *outSize = n;
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_GetArea]((u64)buf, (u64)outSize, (u64)h, size);
+}
+
+static u32 hSetArea(const DeviceHandle* h, const u8* data, u64 size) {
+    g_block.calls[NX2C_SetArea]++;
+    if (virtualFor(h)) {
+        if (!s_mounted || !s_areaOpen) return ResultNeedRestart;
+        const u64 n = size < 0xD8 ? size : 0xD8;
+        for (u64 k = 0; k < 0xD8; k++) g_block.area[k] = k < n ? data[k] : 0;
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_SetArea]((u64)h, (u64)data, size, 0);
+}
+
+static u32 hFlush(const DeviceHandle* h) {
+    g_block.calls[NX2C_Flush]++;
+    if (virtualFor(h)) {
+        if (!s_mounted) return ResultNeedRestart;
+        g_block.write_counter++;
+        g_block.area_dirty_seq++;   // the overlay saves it to the SD card
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_Flush]((u64)h, 0, 0, 0);
+}
+
+/// nn::nfp::ApplicationAreaCreateInfo: access id, initial data, its size
+typedef struct { u32 accessId; u32 _pad; const u8* data; u32 size; } CreateInfo;
+
+static u32 createArea(const DeviceHandle* h, const CreateInfo* ci, bool recreate) {
+    g_block.calls[NX2C_CreateArea]++;
+    if (virtualFor(h)) {
+        if (!s_mounted) return ResultNeedRestart;
+        if (g_block.area_exists && !recreate) return ResultAreaAlreadyCreated;
+        const u32 n = ci->size < 0xD8 ? ci->size : 0xD8;
+        for (u32 k = 0; k < 0xD8; k++) g_block.area[k] = (ci->data && k < n) ? ci->data[k] : 0;
+        g_block.area_access_id = ci->accessId;
+        g_block.area_exists = 1;
+        g_block.write_counter++;
+        g_block.area_dirty_seq++;
+        s_areaOpen = true;
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[recreate ? F_RecreateArea : F_CreateArea]((u64)h, (u64)ci, 0, 0);
+}
+static u32 hCreateArea(const DeviceHandle* h, const CreateInfo* ci) { return createArea(h, ci, false); }
+static u32 hRecreateArea(const DeviceHandle* h, const CreateInfo* ci) { return createArea(h, ci, true); }
+
 // ---------------------------------------------------------------- install
 
 typedef struct { const char* sym; int idx; const void* hook; } HookDef;
@@ -420,6 +519,13 @@ static const HookDef kHooks[] = {
     {"_ZN2nn3nfp19AttachActivateEventEPNS_2os15SystemEventTypeERKNS0_12DeviceHandleE", F_AttachActivate, (const void*)hAttachActivate},
     {"_ZN2nn3nfp21AttachDeactivateEventEPNS_2os15SystemEventTypeERKNS0_12DeviceHandleE", F_AttachDeactivate, (const void*)hAttachDeactivate},
     {"_ZN2nn3nfp9GetNpadIdEPjRKNS0_12DeviceHandleE", F_GetNpadId, (const void*)hGetNpadId},
+    {"_ZN2nn3nfp15GetRegisterInfoEPNS0_12RegisterInfoERKNS0_12DeviceHandleE", F_GetRegisterInfo, (const void*)hGetRegisterInfo},
+    {"_ZN2nn3nfp19OpenApplicationAreaERKNS0_12DeviceHandleEj", F_OpenArea, (const void*)hOpenArea},
+    {"_ZN2nn3nfp18GetApplicationAreaEPvPmRKNS0_12DeviceHandleEm", F_GetArea, (const void*)hGetArea},
+    {"_ZN2nn3nfp18SetApplicationAreaERKNS0_12DeviceHandleEPKvm", F_SetArea, (const void*)hSetArea},
+    {"_ZN2nn3nfp5FlushERKNS0_12DeviceHandleE", F_Flush, (const void*)hFlush},
+    {"_ZN2nn3nfp21CreateApplicationAreaERKNS0_12DeviceHandleERKNS0_25ApplicationAreaCreateInfoE", F_CreateArea, (const void*)hCreateArea},
+    {"_ZN2nn3nfp23RecreateApplicationAreaERKNS0_12DeviceHandleERKNS0_25ApplicationAreaCreateInfoE", F_RecreateArea, (const void*)hRecreateArea},
 };
 
 /// How many modules other than this one have an import slot for name

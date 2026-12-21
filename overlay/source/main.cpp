@@ -111,6 +111,74 @@ bool loadAmiibo(const std::string& folder, Amiibo& a) {
     b.write_counter = static_cast<u16>(std::max(0L, jsonNum(j, "write_counter")));
     b.version_byte = static_cast<u8>(std::max(0L, jsonNum(j, "version")));
     std::snprintf(b.name, sizeof(b.name), "%s", folder.c_str());
+
+    const std::string dir = std::string(kDir) + "/" + folder;
+    // owner: only a figure with a Mii counts as registered
+    const std::string mii = readFile(dir + "/" + (jsonStr(j, "mii_charinfo_file").empty() ? std::string("mii-charinfo.bin")
+                                                                                        : jsonStr(j, "mii_charinfo_file")));
+    if (mii.size() == sizeof(b.mii)) {
+        std::memcpy(b.mii, mii.data(), sizeof(b.mii));
+        b.has_mii = 1;
+        std::snprintf(b.nickname, 41, "%s", jsonStr(j, "name").c_str());
+        const size_t fw = j.find("\"first_write_date\"");
+        if (fw != std::string::npos) {
+            b.reg_year = static_cast<u16>(std::max(0L, jsonNum(j, "y", fw)));
+            b.reg_month = static_cast<u8>(std::max(0L, jsonNum(j, "m", fw)));
+            b.reg_day = static_cast<u8>(std::max(0L, jsonNum(j, "d", fw)));
+        }
+    }
+    // the game's save data: areas.json names the current one, areas/0x<id>.bin holds it
+    const std::string areas = readFile(dir + "/areas.json");
+    const long cur = areas.empty() ? 0 : jsonNum(areas, "current_area_access_id");
+    if (cur > 0) {
+        char f[64];
+        std::snprintf(f, sizeof(f), "/areas/0x%08X.bin", static_cast<u32>(cur));
+        const std::string data = readFile(dir + f);
+        if (!data.empty()) {
+            b.area_exists = 1;
+            b.area_access_id = static_cast<u32>(cur);
+            std::memcpy(b.area, data.data(), std::min(data.size(), sizeof(b.area)));
+        }
+    }
+    return true;
+}
+
+/// Saves the game's save data of the figure on the reader to its folder, emuiibo's layout
+bool saveArea(const Nx2AmiiboBlock& b, u64 programId) {
+    if (!b.area_exists || !b.name[0]) return false;
+    const std::string dir = std::string(kDir) + "/" + b.name;
+    mkdir((dir + "/areas").c_str(), 0777);
+    char f[64];
+    std::snprintf(f, sizeof(f), "/areas/0x%08X.bin", b.area_access_id);
+    FILE* out = std::fopen((dir + f).c_str(), "wb");
+    if (!out) return false;
+    const bool ok = std::fwrite(b.area, 1, sizeof(b.area), out) == sizeof(b.area);
+    std::fclose(out);
+    if (!ok) return false;
+    // areas.json: keep the other games' entries, put this one in
+    std::string j = readFile(dir + "/areas.json");
+    std::string entries;
+    size_t p = j.find('[');
+    const size_t e = j.find(']');
+    if (p != std::string::npos && e != std::string::npos && e > p) {
+        size_t q = p;
+        while ((q = j.find('{', q + 1)) != std::string::npos && q < e) {
+            const size_t qe = j.find('}', q);
+            const std::string one = j.substr(q, qe - q + 1);
+            if (jsonNum(one, "access_id") != static_cast<long>(b.area_access_id)) entries += one + ",";
+            q = qe;
+        }
+    }
+    char mine[128];
+    std::snprintf(mine, sizeof(mine), "{\"program_id\":%llu,\"access_id\":%u}",
+                  static_cast<unsigned long long>(programId ? programId : 0x0100069000078000ULL), b.area_access_id);
+    char tail[64];
+    std::snprintf(tail, sizeof(tail), "],\"current_area_access_id\":%u}\n", b.area_access_id);
+    const std::string all = "{\"areas\":[" + entries + mine + tail;
+    FILE* js = std::fopen((dir + "/areas.json").c_str(), "wb");
+    if (!js) return false;
+    std::fwrite(all.data(), 1, all.size(), js);
+    std::fclose(js);
     return true;
 }
 
@@ -247,9 +315,13 @@ bool place(const Amiibo& a) {
     if (connect() != Conn::Ok) return false;
     Nx2AmiiboBlock cur;
     if (!readBlock(cur)) return false;
-    const size_t from = offsetof(Nx2AmiiboBlock, model);
-    const size_t to = sizeof(Nx2AmiiboBlock);
-    if (!writeField(from, reinterpret_cast<const u8*>(&a.fill) + from, to - from)) return false;
+    Nx2AmiiboBlock fill = a.fill;
+    fill.area_dirty_seq = fill.area_saved_seq = cur.area_dirty_seq;   // nothing to save yet
+    const u8* src = reinterpret_cast<const u8*>(&fill);
+    // the figure, and its owner and save data; the module's diagnostics between them stay
+    const size_t a1 = offsetof(Nx2AmiiboBlock, model), e1 = offsetof(Nx2AmiiboBlock, defs_found);
+    const size_t a2 = offsetof(Nx2AmiiboBlock, has_mii), e2 = sizeof(Nx2AmiiboBlock);
+    if (!writeField(a1, src + a1, e1 - a1) || !writeField(a2, src + a2, e2 - a2)) return false;
     const u32 seq = cur.place_seq + 1;
     return writeField(offsetof(Nx2AmiiboBlock, place_seq), &seq, sizeof(seq));
 }
@@ -356,12 +428,21 @@ public:
             return;
         }
         m_status->setValue(statusText(c, &b));
+        if (c == Conn::Ok && b.area_dirty_seq != b.area_saved_seq) {
+            u64 tid = 0;
+            pmdmntGetProgramId(&tid, g_link.pid);
+            if (saveArea(b, tid)) {
+                const u32 seq = b.area_dirty_seq;
+                writeField(offsetof(Nx2AmiiboBlock, area_saved_seq), &seq, sizeof(seq));
+                notify(std::string("Spieldaten gespeichert: ") + b.name);
+            }
+        }
         if (c == Conn::Ok) {
             char t[64];
             std::snprintf(t, sizeof(t), "%u mal (S%02X N%u F%u M%u)", b.served, b.status, b.hooked_slots,
                           b.fail_step, b.modules);
             m_info->setValue(t);
-            std::snprintf(t, sizeof(t), "D%04X I%04X O%02X", b.defs_found, b.imports_seen, b.os_found);
+            std::snprintf(t, sizeof(t), "D%06X I%06X O%02X", b.defs_found, b.imports_seen, b.os_found);
             m_diag->setValue(t);
         } else {
             m_info->setValue("-");
