@@ -10,6 +10,7 @@
 #define TESLA_INIT_IMPL
 #include <ultra.hpp>
 #include <tesla.hpp>
+#include "../lib/shared/overlay_shot.hpp"
 #include <kaihen.h>
 
 #include <dirent.h>
@@ -552,8 +553,13 @@ class FolderGui : public tsl::Gui {
 public:
     FolderGui(std::string rel, std::string label) : m_rel(std::move(rel)), m_label(std::move(label)) {}
 
+    bool handleInput(u64 keysDown, u64 keysHeld, const HidTouchState&, HidAnalogStickState, HidAnalogStickState) override {
+        return OverlayShot::check(keysDown, keysHeld);   // R3: a picture of the overlay (lib/shared/overlay_shot.hpp)
+    }
+
+
     tsl::elm::Element* createUI() override {
-        auto* frame = new tsl::elm::OverlayFrame(m_label, "NX2 Amiibo");
+        auto* frame = new OverlayShot::Frame(m_label, "NX2 Amiibo");
         auto* list = new tsl::elm::List();
         const std::vector<Amiibo> all = listIn(m_rel);
         list->addItem(new tsl::elm::CategoryHeader(std::to_string(all.size()) + " amiibo  \uE0E0 auflegen  \uE0E1 zurück"));
@@ -579,8 +585,12 @@ class AmiiboGui : public tsl::Gui {
     u64 m_next = 0;
 
 public:
+    bool handleInput(u64 keysDown, u64 keysHeld, const HidTouchState&, HidAnalogStickState, HidAnalogStickState) override {
+        return OverlayShot::check(keysDown, keysHeld);   // R3: a picture of the overlay (lib/shared/overlay_shot.hpp)
+    }
+
     tsl::elm::Element* createUI() override {
-        auto* frame = new tsl::elm::OverlayFrame("NX2 Amiibo", APP_VERSION);
+        auto* frame = new OverlayShot::Frame("NX2 Amiibo", APP_VERSION);
         auto* list = new tsl::elm::List();
 
         list->addItem(new tsl::elm::CategoryHeader("Spiel"));
@@ -664,7 +674,10 @@ public:
 
 class AmiiboOverlay : public tsl::Overlay {
 public:
-    void initServices() override { pmdmntInitialize(); }
+    void initServices() override {
+        OverlayShot::g_name = "nx2-amiibo";
+        pmdmntInitialize();
+    }
     void onHide() override { dropGame(); }
     void exitServices() override {
         closeLink();

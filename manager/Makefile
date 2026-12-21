@@ -8,10 +8,10 @@ endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITPRO)/libounce/switch2_rules
 
-APP_TITLE	:=	NX2 Amiibo Manager
+APP_TITLE	:=	NX2 Amiibo
 APP_AUTHOR	:=	Pyro1992
-APP_VERSION	:=	0.1.3
-TARGET		:=	nx2-amiibo-manager
+APP_VERSION	:=	0.4.0
+TARGET		:=	nx2-amiibo
 BUILD		:=	build
 SOURCES		:=	source
 INCLUDES	:=	source ../include
@@ -22,7 +22,7 @@ CFLAGS	:=	-I$(PORTLIBS_PATH)/switch/include -I$(PORTLIBS_PATH)/switch/include/fr
 CXXFLAGS	:= $(CFLAGS) -std=gnu++20 -fexceptions
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
-LIBS	:=	-L$(PORTLIBS_PATH)/switch/lib -lfreetype -lharfbuzz -lfreetype -lpng -lbz2 -lz -llz4 -lnx
+LIBS	:=	-L$(PORTLIBS_PATH)/switch/lib -lcurl -lfreetype -lharfbuzz -lfreetype -lpng -lbz2 -lz -llz4 -lnx
 LIBDIRS	:= $(PORTLIBS) $(LIBNX)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))

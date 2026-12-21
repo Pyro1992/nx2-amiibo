@@ -46,7 +46,7 @@ public:
             if (R_SUCCEEDED(plGetSharedFontByType(&ext, PlSharedFontType_NintendoExt)))
                 FT_New_Memory_Face(m_ft, (const FT_Byte*)ext.address, ext.size, 0, &m_ext);
         }
-        if (!m_face) FT_New_Face(m_ft, "sdmc:/switch/amiibo-generator/font.ttf", 0, &m_face);
+        if (!m_face) FT_New_Face(m_ft, "sdmc:/switch/nx2-amiibo/font.ttf", 0, &m_face);
         return true;
     }
 
@@ -66,6 +66,44 @@ public:
     }
 
     void clear(uint32_t c) { std::fill(m_buf.begin(), m_buf.end(), c); }
+    /// The whole back buffer from a prepared picture (a background)
+    void blit(const std::vector<uint32_t>& b) { if (b.size() == m_buf.size()) std::memcpy(m_buf.data(), b.data(), b.size() * 4); }
+    std::vector<uint32_t>& buffer() { return m_buf; }
+
+    /// Filled circle, antialiased
+    void circle(int cx, int cy, int r, uint32_t c) { rect(cx - r, cy - r, 2 * r, 2 * r, c, r); }
+
+    /// Ring of thickness t (outer radius r), antialiased
+    void ring(int cx, int cy, int r, int t, uint32_t c) {
+        for (int y = cy - r - 1; y <= cy + r + 1; y++) {
+            if (y < m_cy0 || y >= m_cy1) continue;
+            for (int x = cx - r - 1; x <= cx + r + 1; x++) {
+                const float d = std::sqrt((float)((x - cx) * (x - cx) + (y - cy) * (y - cy)));
+                const float out = d - (float)r, in = (float)(r - t) - d;
+                const float e = std::max(out, in);
+                if (e >= 0.5f) continue;
+                blend(x, y, c, e <= -0.5f ? 255 : (int)((0.5f - e) * 255));
+            }
+        }
+    }
+
+    /// Image drawn inside a circle of radius r (cut to the circle)
+    void imageRound(const Image& im, int cx, int cy, int r) {
+        if (!im.ok()) return;
+        const int s = 2 * r;
+        const float sc = std::min((float)s / im.w, (float)s / im.h);
+        const int dw = std::max(1, (int)(im.w * sc)), dh = std::max(1, (int)(im.h * sc));
+        const int ox = cx - dw / 2, oy = cy - dh / 2;
+        for (int j = 0; j < dh; j++) {
+            const int sy = std::min(im.h - 1, (int)(j / sc));
+            for (int i = 0; i < dw; i++) {
+                const int x = ox + i, y = oy + j;
+                if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r) continue;
+                const uint32_t p = im.px[sy * im.w + std::min(im.w - 1, (int)(i / sc))];
+                blend(x, y, p | 0xff000000, (int)(p >> 24));
+            }
+        }
+    }
 
     void setClip(int x, int y, int w, int h) { m_cx0 = std::max(0, x); m_cy0 = std::max(0, y); m_cx1 = std::min(W, x + w); m_cy1 = std::min(H, y + h); }
     void resetClip() { m_cx0 = 0; m_cy0 = 0; m_cx1 = W; m_cy1 = H; }
