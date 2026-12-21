@@ -1,3 +1,4 @@
+#include <cstdarg>
 // NX2 Amiibo: places a virtual amiibo (emuiibo format, sdmc:/emuiibo/amiibo/<name>/amiibo.json)
 // on the NFC reader of the running game. The game needs NX2 Amiibo's module
 // (sdmc:/kaihen/contents/<game>/exefs/subsdk9) and kaiHEN's [modules] attach = 1: the overlay
@@ -494,7 +495,8 @@ public:
     static inline u64 s_frameTick = 0;
     static inline int s_budget = 0;
 
-    AmiiboItem(const Amiibo& a) : ListItem(a.name), m_pic(pictureOf(a)) {}
+    AmiiboItem(const Amiibo& a) : ListItem(a.name), m_pic(pictureOf(a)) {
+    }
 
     void draw(tsl::gfx::Renderer* r) override {
         ListItem::draw(r);
@@ -512,7 +514,7 @@ public:
         }
         if (!m_px.empty()) {
             const s32 x = getX() + getWidth() - 19 - kIcon, y = getY() + (getHeight() - kIcon) / 2;
-            r->drawBitmapScaled8888(x, y, kIcon, kIcon, m_px.data(), kIcon, kIcon);
+            r->drawBitmap(x, y, kIcon, kIcon, m_px.data());   // logical position; scales itself on Switch 2
         }
     }
 
