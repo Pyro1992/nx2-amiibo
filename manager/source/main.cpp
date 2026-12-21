@@ -87,7 +87,7 @@ int main(int argc, char** argv) {
             if (settings::g_open) settings::drawPage();
             else drawTab();
             g_r.present();
-            svcSleepThread(16'000'000);
+            gfx::pace();
             continue;
         }
         if ((down & HidNpadButton_Plus) && !showcase::g_open) {
@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
             if (showcase::g_open) showcase::draw();
             else collection::draw();
             g_r.present();
-            svcSleepThread(16'000'000);
+            gfx::pace();
             continue;
         }
         if (down & (HidNpadButton_L | HidNpadButton_R)) enterTab((g_tab + ((down & HidNpadButton_R) ? 1 : 3)) % 4);
@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
         // the start-up update check came back with a newer version: ask once
         settings::startupPrompt([] { drawTab(); });
         if (settings::g_quit) break;
-        svcSleepThread(16'000'000);
+        gfx::pace();
     }
     settings::stopThread();
     scanner::stop();

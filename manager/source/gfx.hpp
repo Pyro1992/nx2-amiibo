@@ -27,10 +27,24 @@ inline uint32_t rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
     return (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | ((uint32_t)a << 24);
 }
 
+/// Waits out the rest of a 60 Hz frame (instead of a fixed 16 ms on top of the drawing time)
+inline void pace() {
+    static u64 last = 0;
+    const u64 period = armNsToTicks(16'666'667);
+    const u64 now = armGetSystemTick();
+    if (last && now - last < period) svcSleepThread(armTicksToNs(period - (now - last)));
+    last = armGetSystemTick();
+}
+
 struct Image {
     int w = 0, h = 0;
     std::vector<uint32_t> px;   // RGBA
     bool ok() const { return w > 0 && h > 0; }
+    // The picture filtered to the size it was last drawn at (Renderer::drawImage): drawn again at
+    // that size, it is only copied, not filtered again each frame.
+    mutable int cw = 0, ch = 0;
+    mutable const uint32_t* csrc = nullptr;   // px.data() it was made from
+    mutable std::vector<uint32_t> cpx;        // RGBA, straight alpha
 };
 
 class Renderer {
@@ -137,9 +151,18 @@ public:
         const float X0 = x * S, Y0 = y * S, X1 = (x + w) * S, Y1 = (y + h) * S, R = std::min(r * S, std::min(X1 - X0, Y1 - Y0) / 2);
         const int ix0 = std::max(m_cx0, (int)std::floor(X0)), ix1 = std::min(m_cx1, (int)std::ceil(X1));
         const int iy0 = std::max(m_cy0, (int)std::floor(Y0)), iy1 = std::min(m_cy1, (int)std::ceil(Y1));
+        // inside the edges and away from the corners every pixel is fully covered: plain fill
+        const int fx0 = std::max(ix0, (int)std::ceil(X0 + R + 0.5f)), fx1 = std::min(ix1, (int)std::floor(X1 - R - 0.5f));
         for (int py = iy0; py < iy1; py++) {
             const float fy = py + 0.5f;
             const float covY = std::clamp(std::min(fy - Y0, Y1 - fy) + 0.5f, 0.0f, 1.0f);
+            const bool band = covY >= 1.0f && fy >= Y0 + R && fy <= Y1 - R;   // a row without corners
+            if (band && fx1 > fx0) {
+                fillSpan(py, ix0, fx0, X0, X1, c);
+                fillRow(py, fx0, fx1, c);
+                fillSpan(py, fx1, ix1, X0, X1, c);
+                continue;
+            }
             for (int px = ix0; px < ix1; px++) {
                 const float fx = px + 0.5f;
                 float cov = std::min(covY, std::clamp(std::min(fx - X0, X1 - fx) + 0.5f, 0.0f, 1.0f));
@@ -150,6 +173,32 @@ public:
                 }
                 if (cov > 0) blendP(px, py, c, (int)(cov * 255));
             }
+        }
+    }
+
+    /// Pixels [a, b) of row y fully covered by colour c (already clipped)
+    void fillRow(int y, int a, int b, uint32_t c) {
+        uint32_t* d = &m_buf[y * PW];
+        const int al = (int)(c >> 24);
+        if (al >= 255) {
+            std::fill(d + a, d + b, c | 0xff000000);
+            return;
+        }
+        if (al <= 0) return;
+        const int r = (c & 0xff) * al, g = ((c >> 8) & 0xff) * al, bl = ((c >> 16) & 0xff) * al, ia = 255 - al;
+        for (int x = a; x < b; x++) {
+            const uint32_t o = d[x];
+            d[x] = (uint32_t)((r + (o & 0xff) * ia) / 255) | ((uint32_t)((g + ((o >> 8) & 0xff) * ia) / 255) << 8) |
+                   ((uint32_t)((bl + ((o >> 16) & 0xff) * ia) / 255) << 16) | 0xff000000;
+        }
+    }
+
+    /// The left or right edge pixels [a, b) of a corner-free row: horizontal coverage only
+    void fillSpan(int y, int a, int b, float X0, float X1, uint32_t c) {
+        for (int x = a; x < b; x++) {
+            const float fx = x + 0.5f;
+            const float cov = std::clamp(std::min(fx - X0, X1 - fx) + 0.5f, 0.0f, 1.0f);
+            if (cov > 0) blendP(x, y, c, (int)(cov * 255));
         }
     }
 
@@ -186,8 +235,54 @@ public:
         if (a > 0.001f) r /= a, g /= a, b /= a;
     }
 
-    /// Image into a pixel rectangle; when shrinking a lot, a box of samples (no shimmer)
+    /// Image into a pixel rectangle. Without a round cut it is filtered once per size (kept in the
+    /// Image) and then only copied; position snapped to whole pixels.
     void drawImage(const Image& im, float X, float Y, float DW, float DH, float ccx = 0, float ccy = 0, float cr = 0) {
+        if (cr > 0) {
+            filterImage(im, X, Y, DW, DH, ccx, ccy, cr);
+            return;
+        }
+        const int x0 = (int)std::lround(X), y0 = (int)std::lround(Y);
+        const int cw = std::max(1, (int)std::lround(X + DW) - x0), ch = std::max(1, (int)std::lround(Y + DH) - y0);
+        if (im.cw != cw || im.ch != ch || im.csrc != im.px.data() || im.cpx.size() != (size_t)cw * ch) {
+            im.cpx.assign((size_t)cw * ch, 0);
+            filterInto(im, (float)cw, (float)ch, im.cpx.data(), cw, ch);
+            im.cw = cw, im.ch = ch, im.csrc = im.px.data();
+        }
+        const int ax = std::max(m_cx0, x0), bx = std::min(m_cx1, x0 + cw);
+        const int ay = std::max(m_cy0, y0), by = std::min(m_cy1, y0 + ch);
+        for (int y = ay; y < by; y++) {
+            const uint32_t* src = &im.cpx[(size_t)(y - y0) * cw];
+            for (int x = ax; x < bx; x++) {
+                const uint32_t p = src[x - x0];
+                if (p >> 24) blendP(x, y, p | 0xff000000, (int)(p >> 24));
+            }
+        }
+    }
+
+    /// Filters the image to dw x dh pixels into out (RGBA, straight alpha)
+    static void filterInto(const Image& im, float DW, float DH, uint32_t* out, int ow, int oh) {
+        const float kx = im.w / DW, ky = im.h / DH;
+        const int n = std::clamp((int)std::ceil(std::max(kx, ky)), 1, 3);
+        for (int y = 0; y < oh; y++)
+            for (int x = 0; x < ow; x++) {
+                float R = 0, G = 0, B = 0, A = 0;
+                for (int j = 0; j < n; j++)
+                    for (int i = 0; i < n; i++) {
+                        const float fx = x + (i + 0.5f) / n, fy = y + (j + 0.5f) / n;
+                        if (fx >= DW || fy >= DH) continue;
+                        float r, g, b, a;
+                        sample(im, fx * kx, fy * ky, r, g, b, a);
+                        R += r * a, G += g * a, B += b * a, A += a;
+                    }
+                if (A <= 0.001f) continue;
+                const int al = std::min(255, (int)(A / (n * n) * 255));
+                out[y * ow + x] = rgba((uint8_t)std::min(255.0f, R / A), (uint8_t)std::min(255.0f, G / A), (uint8_t)std::min(255.0f, B / A), (uint8_t)al);
+            }
+    }
+
+    /// Image into a pixel rectangle, filtered per pixel (the round cut); a box of samples when shrinking a lot
+    void filterImage(const Image& im, float X, float Y, float DW, float DH, float ccx, float ccy, float cr) {
         const float kx = im.w / DW, ky = im.h / DH;
         const int n = std::clamp((int)std::ceil(std::max(kx, ky)), 1, 3);   // samples per axis
         const int x0 = std::max(m_cx0, (int)std::floor(X)), x1 = std::min(m_cx1, (int)std::ceil(X + DW));

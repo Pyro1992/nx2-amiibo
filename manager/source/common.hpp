@@ -837,7 +837,7 @@ int choose(const std::string& title, const std::vector<std::string>& lines, cons
         }
         g_r.textCentered(std::string(kA) + L(" Wählen    ", " Select    ") + kB + L(" Abbrechen", " Cancel"), gfx::W / 2, y + h - 32, 16, cDim);
         g_r.present();
-        svcSleepThread(16'000'000);
+        gfx::pace();
     }
     return -1;
 }
