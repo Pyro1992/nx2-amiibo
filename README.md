@@ -1,17 +1,32 @@
-# NX2 Amiibo
+<p align="center">
+  <img src="docs/logo.png" width="150" alt="NX2 Amiibo logo">
+</p>
+
+<h1 align="center">NX2 Amiibo</h1>
 
 > [!CAUTION]
-> **Experimental repo:** Under construction – not ready for daily usage yet.
+> **Experimental:** Use at your own risk. Back up your SD card before you install it.
+> This app was created and tested for my own personal use.
 
 **Virtual amiibo for the Nintendo Switch 2**, running under
-[kaiHEN](https://github.com/ouncebrew/kaihen). Works in Switch 1 and Switch 2 games.
-One app to collect, create and scan amiibo and to switch the game module on per game,
-plus an [Ultrahand](https://github.com/ppkantorski/Ultrahand-Overlay) overlay to place an
-amiibo while you play.
+[kaiHEN](https://github.com/ouncebrew/kaihen) (I use the fork by
+[ppkantorski](https://github.com/ppkantorski/kaihen)). Works in Switch 1 and Switch 2
+games; tested on my own console with my own Switch 1 and Switch 2 titles.
 
-> **Experimental.** There is no official Ultrahand release for Switch 2 yet; the overlay
-> needs a Switch 2 build of Ultrahand. Without the overlay the app still works, but in
-> games only real figures can be used. Use at your own risk.
+> [!NOTE]
+> It only works with games that are installed and started from the HOME menu: real games
+> and SeedSwap installs. It does **not** work with NX2-Flow or other loaders that start a
+> game through the homebrew menu (title override).
+
+NX2 Amiibo has three parts:
+
+- **the app** (`nx2-amiibo.nro`): collect, create and scan amiibo, and switch the game module on per game
+- **the overlay** (`nx2-amiibo.ovl`, for [Ultrahand](https://github.com/ppkantorski/Ultrahand-Overlay), **optional**): place an amiibo while you play
+- **the game module** (a `subsdk` the app puts into a game's kaiHEN mod folder): makes the game see the amiibo you placed
+
+> **Note:** There is no official Ultrahand release for Switch 2 yet. The overlay needs a
+> Switch 2 build of Ultrahand. Without the overlay the app still works, but in games only
+> real figures can be used.
 
 Made by Pyro1992 together with Claude (Anthropic). German and English (follows the
 console language, or set it in the app).
@@ -24,58 +39,161 @@ console language, or set it in the app).
 
 ![The overlay: status and a folder of amiibo](docs/overlay.png)
 
-## Features
+## Requirements
 
-**App** (L / R switch tabs, + opens the settings):
+- Nintendo Switch 2 with kaiHEN
+- For the overlay: a Switch 2 build of Ultrahand
+- Internet (optional): pictures and updates. It stays off until you allow it in the app.
+
+> **⚠️ WARNING:** Never connect via Wi-Fi or LAN without **90DNS** enabled and **IPv6**
+> disabled! *Keep in mind that 90DNS may not be 100% safe. Use at your own risk.*
+
+### Note
+
+The amiibo database (names and series of ~930 amiibo, from
+[AmiiboAPI](https://github.com/N3evin/AmiiboAPI)) is built into the app, so creating
+amiibo works **without internet**. Internet is only used for the pictures (downloaded
+from the AmiiboAPI repository into `sdmc:/emuiibo/.images/`) and for app updates.
+
+The app does **not** create amiibo `.bin` dumps and contains nothing from Nintendo: no
+keys, no data. It only writes the `amiibo.json` files (plus Mii and save data for scanned
+figures) in the [emuiibo](https://github.com/XorTroll/emuiibo) folder format.
+
+Loading the pictures for many amiibo takes a while. The app scales them down for space
+and speed.
+
+## Install
+
+Copy the `switch` folder to the root of the SD card:
+
+```
+switch/nx2-amiibo/nx2-amiibo.nro     the app
+```
+
+**Optional: the overlay.** It is in its own folder because there is **no official
+Ultrahand for Switch 2 yet**. Install it only if you already run a Switch 2 build of
+Ultrahand. Without it the app works fully, but in games only real figures can be used.
+If you have one, copy the `switch` folder from `Optional (Overlay, braucht Ultrahand)` to
+the root of the SD card as well:
+
+```
+switch/.overlays/nx2-amiibo.ovl      the overlay
+```
+
+## Quick start
+
+1. Start the **app**.
+2. Get some amiibo: create them in **Generator**, or read your real figures in **Scan**.
+3. Open **Games** and press **A** on the game you want to play. The app puts the game module
+   into the game's mod folder.
+4. Start the game. When it asks for an amiibo, open the **overlay**, pick a folder and a
+   figure, and press **A**. The game "reads" it as if you held it on the NFC reader.
+
+Tested with my own amiibo figures, the Ultrahand overlay and the Allmiibo NFC emulator.
+
+## The app
+
+L / R switch tabs, **+** opens the settings.
 
 - **Collection:** every virtual amiibo on the SD card as a card with its picture, by
-  series (ZL / ZR), details (series, UID, save data, owner Mii), delete. **A opens the
-  showcase:** the figure big on a lit pedestal; turn it with the right stick or by tilting
-  the controller, zoom (ZL / ZR), move it, flip it (X) for its details.
+  series (ZL / ZR), with details (series, UID, save data, owner Mii) and delete.
+  **A opens the showcase:** the figure big on a lit pedestal. Turn it with the right stick
+  or by tilting the controller, zoom (ZL / ZR), move it, or flip it (X) to see its details.
 - **Generator:** all ~930 amiibo of the [AmiiboAPI](https://github.com/N3evin/AmiiboAPI)
-  database with pictures; pick them (A, Y for a whole series) and create them (X).
+  database with pictures. Pick them (A, or Y for a whole series) and create them (X).
   Created amiibo get a random tag UID.
 - **Scan:** reads real amiibo with the controller's NFC reader and keeps them, with the
   owner's Mii and the game's save data on the figure.
 - **Games:** the installed games, with a **Switch 1 / Switch 2** badge and whether they use
-  amiibo; A puts the game module in (or takes it out). An existing mod module (e.g.
-  SeedSwap) is never replaced without asking; its original is kept and comes back.
-- **Settings:** language, update check at start, updates from this repository's releases,
-  reload pictures, exit.
+  amiibo. A puts the game module in or takes it out, and Y updates all modules after an
+  app update. If a game already has another mod module (e.g. SeedSwap), the app asks first:
+  install beside it, or replace it. The original is kept as `subsdkN.bak` and comes back
+  when you take the module out.
+- **Settings:** language, internet (pictures + updates), update check at start, updates
+  from this repository's releases, reload pictures, **expert: FPS counter in the module**,
+  exit.
 
-**Overlay:** status of the running game, place an amiibo from a folder, place the last one
-again, remove it, leave it placed; save data the game writes goes back into the amiibo's
-folder. R3 saves a picture of the overlay to `sdmc:/config/nx2-amiibo/shots/`.
+## The overlay
 
-**Game module:** goes into the game's kaiHEN mod folder
-(`sdmc:/kaihen/contents/<title id>/exefs/subsdk8`). It passes everything to the real NFC
-reader until the overlay places an amiibo; then the game sees that amiibo.
+- **Game:** the status of the running game: whether the module is in it, and what the game
+  read last.
+- **Place again:** places the last amiibo again (handy for games that read the same figure
+  every day).
+- **Remove amiibo:** takes the amiibo off the reader.
+- **Folders:** pick a series folder, then a figure. **A** places it.
+- Save data the game writes to the amiibo goes back into the amiibo's folder, as on a real figure.
+- **R3** saves a picture of the overlay to `sdmc:/config/nx2-amiibo/shots/`.
 
-The amiibo are stored in the [emuiibo](https://github.com/XorTroll/emuiibo) folder format
-under `sdmc:/emuiibo/amiibo/`, so existing emuiibo collections work as they are.
-No Nintendo keys or data are needed or included; real amiibo `.bin` dumps are not created.
+## How it works
 
-## Requirements
+There is no way to replace the system's NFC service under kaiHEN the way emuiibo does
+under Atmosphere. So NX2 Amiibo works **inside the game** instead:
 
-- Nintendo Switch 2 with kaiHEN
-- For the overlay: a Switch 2 build of Ultrahand (not release-ready yet – or build it from source yourself)
-- Internet (optional): For images/covers and updates.
-> **⚠️ WARNING:** Never connect via Wi-Fi or LAN without **90DNS** enabled and **IPv6** disabled! *Keep in mind that 90DNS may not be 100% safe – use at your own risk.*
+1. **The module goes into the game.** The app writes the game module to
+   `sdmc:/kaihen/contents/<title id>/exefs/subsdk8`. kaiHEN's LayeredFS loads it as one more
+   code module (`subsdk`) of the game. kaiHEN gives every mod module a free `subsdk`
+   slot, so it does not clash with the game's own modules.
+2. **It hooks in before the game starts.** The game's loader (rtld) runs the module's
+   initializer after it linked all the game's modules, before the game's `main`. The
+   module then points the game's links to the SDK's `nn::nfp` functions (initialize,
+   list devices, start detection, mount, get model info, read and write save data, ...)
+   at its own functions.
+3. **Real figures keep working.** As long as no amiibo is placed, every call goes straight
+   on to the real NFC reader. The game cannot tell any difference.
+4. **The overlay places an amiibo.** The module keeps a small data block in its memory.
+   The overlay finds the game's process through kaiHEN, writes the chosen amiibo (its
+   `amiibo.json`, Mii and save data) into that block, and tells the module. The module
+   then fires the game's "amiibo detected" event and answers the game's `nn::nfp` calls
+   with that amiibo, like a real figure on the reader. After the game has read it, the
+   amiibo is "taken off" again, unless you choose to leave it placed.
 
-## Install
+**How the overlay reaches the game:** the overlay needs the game's process handle, which
+kaiHEN hands out only for processes that "attached" themselves.
 
-Copy to the SD card:
+- **Switch 2 games** (title ID `04...`) with `[modules] attach = 1` in
+  `sdmc:/kaihen/config/kaihen.ini`: kaiHEN adds its own attach module, so the app installs
+  the normal build of the game module.
+- **Switch 1 games** (title ID `01...`), and Switch 2 games with `attach = 0`: kaiHEN does
+  not attach these. The app installs the **self-attaching build**, which attaches the game
+  itself. The app picks the right build on its own (see "Variant" in the game's details).
 
-```
-switch/nx2-amiibo/nx2-amiibo.nro     the app
-switch/.overlays/nx2-amiibo.ovl      the overlay
-```
+### Expert: FPS counter in the module
 
-Start the app, open **Games**, press A on a game. Start the game, open the overlay where the
-game asks for an amiibo, pick a folder and a figure, A places it.
+kaiHEN's FPS counter (`subsdk_fps`, used by FPS overlays such as my NX2 Monitor, or Sky-OC)
+comes with kaiHEN's attach module, so it only runs in Switch 2 games. Switch 1 games never
+show FPS.
 
-Updates: the app checks this repository's latest release at start (can be switched off in
-the settings). A release needs the files `nx2-amiibo.nro` and `nx2-amiibo.ovl`.
+If you switch on **Settings → Expert: FPS counter in the module**, games that get the
+self-attaching build get a build with kaiHEN's frame counter and CPU load sampler built
+in. FPS overlays then show FPS and CPU load in Switch 1 games too, and amiibo keep working
+as before. The app offers to switch the modules that are already installed. You can also
+do it later with **Y** in Games.
+
+It is off by default. It hooks the game's graphics, so if a game crashes with it, switch
+it off again.
+
+## Files
+
+| Path | What |
+|---|---|
+| `sdmc:/emuiibo/amiibo/<series>/<figure>/` | your amiibo, in the [emuiibo](https://github.com/XorTroll/emuiibo) folder format, so existing emuiibo collections work as they are |
+| `sdmc:/emuiibo/.images/` | the pictures |
+| `sdmc:/kaihen/contents/<title id>/exefs/subsdk8` | the game module of a game |
+| `sdmc:/kaihen/contents/<title id>/nx2amiibo.txt` | which slot the module uses and which original it replaced |
+| `sdmc:/config/nx2-amiibo/settings.ini` | the settings |
+
+## Updates
+
+The app can check this repository's latest release (only with internet allowed; the check
+at start can be switched off). A release needs the files `nx2-amiibo.nro` and
+`nx2-amiibo.ovl`. After an app update, open **Games** and press **Y** so the installed
+games get the new module.
+
+## Uninstall
+
+In **Games**, press A on every game with the module, to take it out (originals come back).
+Then delete `switch/nx2-amiibo/`, `switch/.overlays/nx2-amiibo.ovl` and
+`config/nx2-amiibo/`. Keep `emuiibo/` if you want to keep your amiibo.
 
 ## Building
 
@@ -83,15 +201,15 @@ devkitPro (devkitA64, libnx) with the Switch 2 toolchain additions, plus portlib
 freetype, harfbuzz, libpng, lz4.
 
 ```
-cd module  && make && make ATTACH=1 OUT=build-attach   # game module: normal + self-attach build
+cd module  && make && make ATTACH=1 OUT=build-attach && make ATTACH=1 FPS=1 OUT=build-fps
 cd manager && ./gen-modules.sh && make
 cd overlay && make ounce       # needs libultrahand (Switch 2 branch) in overlay/lib/libultrahand
 ```
 
 ## Credits and licenses
 
-- Game module: module walking and import patching based on kaiHEN's attach module
-  (ouncebrew, GPL-2.0).
+- Game module: module walking and import patching based on kaiHEN's attach module; the FPS
+  build contains kaiHEN's frame counter and core sampler (ouncebrew, ppkantorski, GPL-2.0).
 - Overlay: [libultrahand](https://github.com/ppkantorski/Ultrahand-Overlay) (ppkantorski,
   GPL-2.0).
 - amiibo names, series and pictures: [AmiiboAPI](https://github.com/N3evin/AmiiboAPI)
