@@ -1,0 +1,381 @@
+// NX2 Amiibo: places a virtual amiibo (emuiibo format, sdmc:/emuiibo/amiibo/<name>/amiibo.json)
+// on the NFC reader of the running game. The game needs NX2 Amiibo's module
+// (sdmc:/kaihen/contents/<game>/exefs/subsdk9) and kaiHEN's [modules] attach = 1: the overlay
+// finds the module's block in the game through kaiHEN's ro:dmnt and writes the figure into it.
+//
+// The game process handle is only held while the overlay is open (onHide drops it): a handle
+// kept to a game that then closes keeps its process from going away.
+
+#define TESLA_INIT_IMPL
+#include <ultra.hpp>
+#include <tesla.hpp>
+#include <kaihen.h>
+
+#include <dirent.h>
+#include <sys/stat.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "nx2amiibo_block.h"
+
+namespace {
+
+constexpr const char* kDir = "sdmc:/emuiibo/amiibo";
+
+// ---------------------------------------------------------------- amiibo files
+
+struct Amiibo {
+    std::string folder;
+    std::string name;
+    Nx2AmiiboBlock fill{};   // model, uid, dates, counter, name
+};
+
+std::string readFile(const std::string& path) {
+    std::string s;
+    if (FILE* f = std::fopen(path.c_str(), "rb")) {
+        char buf[1024];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
+        std::fclose(f);
+    }
+    return s;
+}
+
+/// The number after "key": in json at or after from; -1 when missing
+long jsonNum(const std::string& j, const char* key, size_t from = 0) {
+    const std::string k = std::string("\"") + key + "\"";
+    size_t p = j.find(k, from);
+    if (p == std::string::npos) return -1;
+    p = j.find(':', p + k.size());
+    if (p == std::string::npos) return -1;
+    return std::strtol(j.c_str() + p + 1, nullptr, 10);
+}
+
+std::string jsonStr(const std::string& j, const char* key) {
+    const std::string k = std::string("\"") + key + "\"";
+    size_t p = j.find(k);
+    if (p == std::string::npos) return {};
+    p = j.find('"', j.find(':', p + k.size()));
+    if (p == std::string::npos) return {};
+    const size_t e = j.find('"', p + 1);
+    return e == std::string::npos ? std::string{} : j.substr(p + 1, e - p - 1);
+}
+
+bool loadAmiibo(const std::string& folder, Amiibo& a) {
+    const std::string j = readFile(std::string(kDir) + "/" + folder + "/amiibo.json");
+    if (j.empty()) return false;
+    const size_t idp = j.find("\"id\"");
+    if (idp == std::string::npos) return false;
+    const long gcid = jsonNum(j, "game_character_id", idp), var = jsonNum(j, "character_variant", idp),
+               type = jsonNum(j, "figure_type", idp), num = jsonNum(j, "model_number", idp),
+               series = jsonNum(j, "series", idp);
+    if (gcid < 0 || var < 0 || type < 0 || num < 0 || series < 0) return false;
+    a.folder = folder;
+    a.name = folder;
+    Nx2AmiiboBlock& b = a.fill;
+    // nn::nfp::ModelInfo as emuiibo makes it: character id (u16 + variant), series, number, type
+    b.model[0] = gcid & 0xff;
+    b.model[1] = (gcid >> 8) & 0xff;
+    b.model[2] = var & 0xff;
+    b.model[3] = series & 0xff;
+    b.model[4] = num & 0xff;
+    b.model[5] = (num >> 8) & 0xff;
+    b.model[6] = type & 0xff;
+    // uuid: [a,b,c,...]
+    const size_t up = j.find("\"uuid\"");
+    if (up != std::string::npos) {
+        size_t p = j.find('[', up);
+        const size_t e = j.find(']', up);
+        int n = 0;
+        while (p != std::string::npos && p < e && n < 10) {
+            b.uid[n++] = static_cast<u8>(std::strtol(j.c_str() + p + 1, nullptr, 10));
+            p = j.find(',', p + 1);
+        }
+        b.uid_len = 7;
+    }
+    if (jsonStr(j, "use_random_uuid") == "" && j.find("\"use_random_uuid\": true") != std::string::npos) {
+        for (int i = 1; i < 7; i++) b.uid[i] = static_cast<u8>(std::rand());
+    }
+    const size_t lw = j.find("\"last_write_date\"");
+    if (lw != std::string::npos) {
+        b.year = static_cast<u16>(std::max(0L, jsonNum(j, "y", lw)));
+        b.month = static_cast<u8>(std::max(0L, jsonNum(j, "m", lw)));
+        b.day = static_cast<u8>(std::max(0L, jsonNum(j, "d", lw)));
+    }
+    b.write_counter = static_cast<u16>(std::max(0L, jsonNum(j, "write_counter")));
+    b.version_byte = static_cast<u8>(std::max(0L, jsonNum(j, "version")));
+    std::snprintf(b.name, sizeof(b.name), "%s", folder.c_str());
+    return true;
+}
+
+std::vector<Amiibo> listAmiibo() {
+    std::vector<Amiibo> v;
+    if (DIR* d = opendir(kDir)) {
+        while (dirent* e = readdir(d)) {
+            if (e->d_name[0] == '.') continue;
+            Amiibo a;
+            if (loadAmiibo(e->d_name, a)) v.push_back(a);
+        }
+        closedir(d);
+    }
+    std::sort(v.begin(), v.end(), [](const Amiibo& x, const Amiibo& y) {
+        return strcasecmp(x.name.c_str(), y.name.c_str()) < 0;
+    });
+    return v;
+}
+
+// ---------------------------------------------------------------- the game's module
+
+struct Link {
+    Service ro{};
+    bool roOpen = false;
+    Handle proc = INVALID_HANDLE;
+    u64 pid = 0;
+    u64 block = 0;
+} g_link;
+
+void dropGame() {
+    if (g_link.proc != INVALID_HANDLE) svcCloseHandle(g_link.proc);
+    g_link.proc = INVALID_HANDLE;
+    g_link.block = 0;
+    g_link.pid = 0;
+}
+
+void closeLink() {
+    dropGame();
+    if (g_link.roOpen) serviceClose(&g_link.ro);
+    g_link.roOpen = false;
+}
+
+/// The block: first in a read-write code region (the module's data), heap/alias/stack skipped
+u64 findBlock(Handle proc) {
+    struct { u64 start, end; } skip[3] = {};
+    const u32 kinds[3][2] = {{InfoType_HeapRegionAddress, InfoType_HeapRegionSize},
+                             {InfoType_AliasRegionAddress, InfoType_AliasRegionSize},
+                             {InfoType_StackRegionAddress, InfoType_StackRegionSize}};
+    for (int i = 0; i < 3; i++) {
+        u64 a = 0, sz = 0;
+        if (R_SUCCEEDED(svcGetInfo(&a, kinds[i][0], proc, 0)) && R_SUCCEEDED(svcGetInfo(&sz, kinds[i][1], proc, 0)))
+            skip[i] = {a, a + sz};
+    }
+    // on the heap, page aligned: RO cannot map every buffer in the overlay's .bss for IPC
+    static u8* buf = static_cast<u8*>(std::aligned_alloc(0x1000, 0x1000));
+    if (!buf) return 0;
+    u64 addr = 0;
+    for (int guard = 0; guard < 4096; guard++) {
+        bool jumped = false;
+        for (const auto& r : skip)
+            if (r.end > r.start && addr >= r.start && addr < r.end) {
+                addr = r.end;
+                jumped = true;
+            }
+        if (jumped && addr == 0) break;
+        MemoryInfo mi{};
+        if (R_FAILED(kaihenQueryApplicationMemory(&g_link.ro, proc, addr, &mi))) break;
+        if (mi.type == MemType_CodeMutable && (mi.perm & Perm_R) && mi.size >= 0x400 &&
+            R_SUCCEEDED(kaihenReadApplicationMemory(&g_link.ro, proc, mi.addr, buf, 0x400))) {
+            for (size_t off = 0; off + 8 <= 0x400; off += 16)
+                if (std::memcmp(buf + off, NX2AMIIBO_MAGIC, 8) == 0) return mi.addr + off;
+        }
+        const u64 next = mi.addr + mi.size;
+        if (next <= addr || next == 0) break;
+        addr = next;
+    }
+    return 0;
+}
+
+enum class Conn { NoGame, NoAccess, NoModule, Ok };
+
+Conn connect() {
+    u64 pid = 0;
+    if (R_FAILED(pmdmntGetApplicationProcessId(&pid)) || pid == 0) {
+        dropGame();
+        return Conn::NoGame;
+    }
+    if (pid != g_link.pid) {
+        dropGame();
+        g_link.pid = pid;
+    }
+    if (g_link.block) return Conn::Ok;
+    if (!g_link.roOpen) {
+        if (R_FAILED(kaihenOpenProcessMemoryService(&g_link.ro))) return Conn::NoAccess;
+        g_link.roOpen = true;
+    }
+    if (g_link.proc == INVALID_HANDLE && R_FAILED(kaihenGetApplicationProcess(&g_link.ro, pid, &g_link.proc))) {
+        g_link.proc = INVALID_HANDLE;
+        return Conn::NoAccess;
+    }
+    g_link.block = findBlock(g_link.proc);
+    return g_link.block ? Conn::Ok : Conn::NoModule;
+}
+
+Nx2AmiiboBlock* scratch() {
+    static auto* b = static_cast<Nx2AmiiboBlock*>(std::aligned_alloc(0x1000, 0x1000));
+    return b;
+}
+
+bool readBlock(Nx2AmiiboBlock& out) {
+    Nx2AmiiboBlock* b = scratch();
+    if (!b || R_FAILED(kaihenReadApplicationMemory(&g_link.ro, g_link.proc, g_link.block, b, sizeof(*b)))) {
+        dropGame();
+        return false;
+    }
+    if (std::memcmp(b->magic, NX2AMIIBO_MAGIC, 8) != 0) {
+        dropGame();
+        return false;
+    }
+    out = *b;
+    return true;
+}
+
+template <typename T>
+bool writeField(size_t off, const T* src, size_t size) {
+    u8* b = reinterpret_cast<u8*>(scratch());
+    if (!b) return false;
+    std::memcpy(b, src, size);
+    return R_SUCCEEDED(kaihenWriteApplicationMemory(&g_link.ro, g_link.proc, g_link.block + off, b, size));
+}
+
+/// Writes the figure, then bumps place_seq: the module takes it from there
+bool place(const Amiibo& a) {
+    if (connect() != Conn::Ok) return false;
+    Nx2AmiiboBlock cur;
+    if (!readBlock(cur)) return false;
+    const size_t from = offsetof(Nx2AmiiboBlock, model);
+    const size_t to = sizeof(Nx2AmiiboBlock);
+    if (!writeField(from, reinterpret_cast<const u8*>(&a.fill) + from, to - from)) return false;
+    const u32 seq = cur.place_seq + 1;
+    return writeField(offsetof(Nx2AmiiboBlock, place_seq), &seq, sizeof(seq));
+}
+
+bool removeTag() {
+    if (connect() != Conn::Ok) return false;
+    Nx2AmiiboBlock cur;
+    if (!readBlock(cur)) return false;
+    const u32 seq = cur.remove_seq + 1;
+    return writeField(offsetof(Nx2AmiiboBlock, remove_seq), &seq, sizeof(seq));
+}
+
+bool setKeep(bool on) {
+    if (connect() != Conn::Ok) return false;
+    const u32 v = on ? 1 : 0;
+    return writeField(offsetof(Nx2AmiiboBlock, keep), &v, sizeof(v));
+}
+
+std::string statusText(Conn c, const Nx2AmiiboBlock* b) {
+    switch (c) {
+        case Conn::NoGame: return "Kein Spiel offen";
+        case Conn::NoAccess: return "Kein Zugriff (attach = 1?)";
+        case Conn::NoModule: return "Spiel ohne Amiibo-Modul";
+        default: break;
+    }
+    if (!(b->status & NX2AMIIBO_HOOKED)) return "Modul da, nfp nicht gefunden";
+    if (b->status & NX2AMIIBO_MOUNTED) return "Spiel liest Amiibo...";
+    if (b->status & NX2AMIIBO_TAG_ON)
+        return (b->status & NX2AMIIBO_DETECTING) ? "Amiibo liegt auf" : "Liegt bereit (Spiel sucht noch nicht)";
+    if (b->status & NX2AMIIBO_DETECTING) return "Spiel wartet auf Amiibo";
+    return "Bereit";
+}
+
+void notify(const std::string& text) {
+    if (tsl::notification) tsl::notification->showNow(text, 22);
+}
+
+std::string g_lastPlaced;
+
+class AmiiboGui : public tsl::Gui {
+    tsl::elm::ListItem* m_status = nullptr;
+    tsl::elm::ListItem* m_info = nullptr;
+    u64 m_next = 0;
+
+public:
+    tsl::elm::Element* createUI() override {
+        auto* frame = new tsl::elm::OverlayFrame("NX2 Amiibo", APP_VERSION);
+        auto* list = new tsl::elm::List();
+
+        list->addItem(new tsl::elm::CategoryHeader("Spiel"));
+        m_status = new tsl::elm::ListItem("Status", "...");
+        list->addItem(m_status);
+        m_info = new tsl::elm::ListItem("Gelesen", "-");
+        list->addItem(m_info);
+
+        auto* remove = new tsl::elm::ListItem("Amiibo entfernen");
+        remove->setClickListener([this](u64 keys) {
+            if (!(keys & KEY_A)) return false;
+            notify(removeTag() ? "Amiibo entfernt" : "Kein Spiel mit Amiibo-Modul");
+            m_next = 0;
+            return true;
+        });
+        list->addItem(remove);
+
+        auto* keep = new tsl::elm::ToggleListItem("Liegen lassen", false, "an", "aus");
+        keep->setStateChangedListener([](bool on) {
+            if (!setKeep(on)) notify("Kein Spiel mit Amiibo-Modul");
+        });
+        list->addItem(keep);
+
+        const std::vector<Amiibo> all = listAmiibo();
+        list->addItem(new tsl::elm::CategoryHeader("Amiibos (" + std::to_string(all.size()) + ")  \uE0E0 auflegen"));
+        if (all.empty()) list->addItem(new tsl::elm::ListItem("Keine in sdmc:/emuiibo/amiibo", "", true));
+        for (const auto& a : all) {
+            auto* item = new tsl::elm::ListItem(a.name);
+            item->setClickListener([this, a](u64 keys) {
+                if (!(keys & KEY_A)) return false;
+                if (place(a)) {
+                    g_lastPlaced = a.name;
+                    notify(a.name + " aufgelegt");
+                } else {
+                    notify("Kein Spiel mit Amiibo-Modul");
+                }
+                m_next = 0;
+                return true;
+            });
+            list->addItem(item);
+        }
+        frame->setContent(list);
+        return frame;
+    }
+
+    void update() override {
+        const u64 now = armGetSystemTick();
+        if (now < m_next) return;
+        m_next = now + armGetSystemTickFreq();
+        const Conn c = connect();
+        Nx2AmiiboBlock b{};
+        if (c == Conn::Ok && !readBlock(b)) {
+            m_status->setValue("Spiel ohne Amiibo-Modul");
+            return;
+        }
+        m_status->setValue(statusText(c, &b));
+        if (c == Conn::Ok) {
+            char t[64];
+            std::snprintf(t, sizeof(t), "%u mal  (S%02X N%u)", b.served, b.status, b.hooked_slots);
+            m_info->setValue(t);
+        } else {
+            m_info->setValue("-");
+        }
+    }
+};
+
+class AmiiboOverlay : public tsl::Overlay {
+public:
+    void initServices() override { pmdmntInitialize(); }
+    void onHide() override { dropGame(); }
+    void exitServices() override {
+        closeLink();
+        pmdmntExit();
+    }
+    std::unique_ptr<tsl::Gui> loadInitialGui() override { return initially<AmiiboGui>(); }
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    return tsl::loop<AmiiboOverlay>(argc, argv);
+}

@@ -1,0 +1,423 @@
+// nx2amiibo: virtual amiibo for a Switch 2 game under kaiHEN, like emuiibo on Atmosphere.
+//
+// Goes to one game as sdmc:/kaihen/contents/<program id>/exefs/subsdk9 (LayeredFS gives it
+// the next free subsdk slot). rtld runs its initializer after it relocated the game's
+// modules, before the game's main. It points the game's import slots for nn::nfp's
+// functions at its own, which pass everything through to the SDK until the overlay
+// places a virtual amiibo; then the game sees that amiibo on its NFC reader.
+//
+// The overlay (NX2 Amiibo) finds Nx2AmiiboBlock, first in this module's read-write data,
+// through kaiHEN's ro:dmnt (needs [modules] attach = 1), writes the figure into it and
+// bumps place_seq. A thread of this module signals the game's activate / deactivate
+// events; the real reader's events are forwarded, so real amiibo keep working.
+//
+// Built with -mbranch-protection=standard: the game's indirect calls need landing pads.
+// Module walking and import patching come from NX2 Monitor's fpsmod, which is based on
+// kaiHEN's attach module (GPL-2.0, ouncebrew); so is this file.
+#include <string.h>
+#include <switch/types.h>
+#include <switch/result.h>
+#include <switch/arm/counter.h>
+#include <switch/kernel/svc.h>
+#include "../../common/nx2amiibo_block.h"
+
+#define HIDDEN __attribute__((visibility("hidden")))
+
+/// rtld keeps its record of this module here; MOD0 points at it.
+HIDDEN __attribute__((aligned(16))) u8 kaihenModuleObject[0x400];
+
+HIDDEN __attribute__((section(".data.nx2amiibo_block"), aligned(16), used))
+volatile Nx2AmiiboBlock g_block = {
+    .magic = NX2AMIIBO_MAGIC,
+    .version = NX2AMIIBO_VERSION,
+};
+
+#include "../walk.inc"
+
+// ---------------------------------------------------------------- the SDK's nn::os
+
+typedef struct { u8 raw[0x80]; } __attribute__((aligned(16))) SysEvent;   // nn::os::SystemEventType
+typedef struct { u8 raw[0x400]; } __attribute__((aligned(16))) OsThread;  // nn::os::ThreadType
+
+extern u32 osCreateSystemEvent(void* ev, int clearMode, bool interProcess)
+    __asm__("_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb") __attribute__((weak));
+extern void osSignalSystemEvent(void* ev)
+    __asm__("_ZN2nn2os17SignalSystemEventEPNS0_15SystemEventTypeE") __attribute__((weak));
+extern bool osTryWaitSystemEvent(void* ev)
+    __asm__("_ZN2nn2os18TryWaitSystemEventEPNS0_15SystemEventTypeE") __attribute__((weak));
+extern u32 osCreateThread(void* t, void (*fn)(void*), void* arg, void* stack, size_t size, int prio)
+    __asm__("_ZN2nn2os12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi") __attribute__((weak));
+extern void osStartThread(void* t) __asm__("_ZN2nn2os11StartThreadEPNS0_10ThreadTypeE") __attribute__((weak));
+extern void osSleepThread(s64 ns) __asm__("_ZN2nn2os11SleepThreadENS_8TimeSpanE") __attribute__((weak));
+
+// ---------------------------------------------------------------- nn::nfp
+
+typedef struct { u8 raw[8]; } DeviceHandle;
+enum { StateInit = 0, StateSearch = 1, StateActive = 2, StateDeactive = 3, StateMount = 4, StateUnexpected = 5 };
+
+// nfp results (module 115), as emuiibo returns them
+#define ResultDeviceNotFound MAKERESULT(115, 64)
+#define ResultNeedRestart MAKERESULT(115, 96)
+
+typedef u64 (*Fn)(u64, u64, u64, u64);
+enum {
+    F_Initialize, F_Finalize, F_ListDevices, F_StartDetection, F_StopDetection, F_GetDeviceState,
+    F_Mount3, F_Mount2, F_Unmount, F_GetModelInfo, F_GetTagInfo, F_GetCommonInfo,
+    F_AttachActivate, F_AttachDeactivate, F_GetNpadId, F_Count
+};
+static Fn s_real[F_Count];
+
+#define MAX_DEV 4
+static const DeviceHandle kFakeHandle = {{'N', 'X', '2', 'A', 'M', 'B', 0, 1}};
+static DeviceHandle s_dev[MAX_DEV];
+static int s_ndev;
+static bool s_fake;                       // the virtual reader is listed (no real one)
+static int s_vdev = -1;                   // index of the reader the virtual amiibo is on
+
+static void* s_gameAct[MAX_DEV];          // the game's events
+static void* s_gameDeact[MAX_DEV];
+static SysEvent s_realAct[MAX_DEV], s_realDeact[MAX_DEV];   // the real reader's
+static bool s_realActOk[MAX_DEV], s_realDeactOk[MAX_DEV];
+
+static volatile bool s_detecting[MAX_DEV];
+static volatile bool s_tagOn;             // virtual tag on the reader
+static volatile bool s_mounted;
+static volatile u64 s_removeAt;           // tick: take the tag off (after the game read it)
+
+static OsThread s_thread;
+static u8 s_stack[0x4000] __attribute__((aligned(0x1000)));
+static bool s_threadStarted;
+
+static int devIndex(const DeviceHandle* h) {
+    if (!h) return -1;
+    for (int i = 0; i < s_ndev; i++)
+        if (memcmp(&s_dev[i], h, sizeof(*h)) == 0) return i;
+    return -1;
+}
+static bool isFake(const DeviceHandle* h) { return h && memcmp(h, &kFakeHandle, sizeof(*h)) == 0; }
+
+/// The call is about the reader the virtual amiibo is on, while it lies there.
+static bool virtualFor(const DeviceHandle* h) {
+    if (isFake(h)) return true;
+    const int i = devIndex(h);
+    return i >= 0 && i == s_vdev && s_tagOn;
+}
+
+static void setStatus(u32 bit, bool on) {
+    if (on) g_block.status |= bit;
+    else g_block.status &= ~bit;
+}
+
+static void signal(void* ev) {
+    if (ev && osSignalSystemEvent) osSignalSystemEvent(ev);
+}
+
+static void tagOn(void) {
+    const int d = s_vdev >= 0 ? s_vdev : 0;
+    s_vdev = d;
+    s_tagOn = true;
+    s_mounted = false;
+    s_removeAt = 0;
+    setStatus(NX2AMIIBO_TAG_ON, true);
+    g_block.calls[NX2C_Activated]++;
+    signal(s_gameAct[d]);
+}
+
+static void tagOff(void) {
+    if (!s_tagOn) return;
+    s_tagOn = false;
+    s_mounted = false;
+    s_removeAt = 0;
+    setStatus(NX2AMIIBO_TAG_ON | NX2AMIIBO_MOUNTED, false);
+    g_block.calls[NX2C_Deactivated]++;
+    if (s_vdev >= 0) signal(s_gameDeact[s_vdev]);
+}
+
+static void eventThread(void* arg) {
+    (void)arg;
+    setStatus(NX2AMIIBO_THREAD, true);
+    for (;;) {
+        // the overlay's requests
+        if (g_block.remove_seq != g_block.removed_seq) {
+            g_block.removed_seq = g_block.remove_seq;
+            tagOff();
+        }
+        if (g_block.place_seq != g_block.taken_seq) {
+            g_block.taken_seq = g_block.place_seq;
+            if (s_tagOn) tagOff();
+            s_vdev = s_vdev >= 0 ? s_vdev : 0;
+            for (int i = 0; i < s_ndev; i++)
+                if (s_detecting[i]) { s_vdev = i; break; }
+            if (s_detecting[s_vdev]) tagOn();
+            else s_tagOn = true, setStatus(NX2AMIIBO_TAG_ON, true);   // shown once detection starts
+        }
+        // a tap: off the reader a moment after the game read it
+        if (s_removeAt && armGetSystemTick() >= s_removeAt && !g_block.keep) tagOff();
+        // the real reader's events, passed on to the game's
+        for (int i = 0; i < s_ndev; i++) {
+            if (s_realActOk[i] && osTryWaitSystemEvent(&s_realAct[i]) && !(i == s_vdev && s_tagOn))
+                signal(s_gameAct[i]);
+            if (s_realDeactOk[i] && osTryWaitSystemEvent(&s_realDeact[i]) && !(i == s_vdev && s_tagOn))
+                signal(s_gameDeact[i]);
+        }
+        osSleepThread(50 * 1000 * 1000);
+    }
+}
+
+static void startThread(void) {
+    if (s_threadStarted || !osCreateThread || !osStartThread || !osSleepThread || !osTryWaitSystemEvent)
+        return;
+    if (osCreateThread(&s_thread, eventThread, NULL, s_stack, sizeof(s_stack), 16) == 0) {
+        osStartThread(&s_thread);
+        s_threadStarted = true;
+    }
+}
+
+// ---------------------------------------------------------------- the hooks
+
+static u64 hInitialize(void) {
+    g_block.calls[NX2C_Initialize]++;
+    const u64 r = s_real[F_Initialize](0, 0, 0, 0);
+    setStatus(NX2AMIIBO_INITIALIZED, true);
+    startThread();
+    return r;
+}
+
+static u64 hFinalize(void) {
+    g_block.calls[NX2C_Finalize]++;
+    setStatus(NX2AMIIBO_INITIALIZED | NX2AMIIBO_DETECTING, false);
+    for (int i = 0; i < MAX_DEV; i++) s_detecting[i] = false;
+    return s_real[F_Finalize](0, 0, 0, 0);
+}
+
+static u32 hListDevices(DeviceHandle* out, int* count, int max) {
+    g_block.calls[NX2C_ListDevices]++;
+    u32 rc = (u32)s_real[F_ListDevices]((u64)out, (u64)count, (u64)max, 0);
+    if (rc == 0 && count && *count > 0) {
+        s_fake = false;
+        s_ndev = *count < MAX_DEV ? *count : MAX_DEV;
+        memcpy(s_dev, out, (size_t)s_ndev * sizeof(DeviceHandle));
+    } else if (out && count && max > 0) {
+        // no real reader: list a virtual one
+        s_fake = true;
+        s_ndev = 1;
+        s_dev[0] = kFakeHandle;
+        out[0] = kFakeHandle;
+        *count = 1;
+        rc = 0;
+    }
+    setStatus(NX2AMIIBO_FAKE_DEVICE, s_fake);
+    return rc;
+}
+
+static u32 hAttachEvent(int which, void* ev, const DeviceHandle* h) {
+    g_block.calls[which ? NX2C_AttachDeactivate : NX2C_AttachActivate]++;
+    const int i = devIndex(h);
+    if (i < 0 || !osCreateSystemEvent)
+        return (u32)s_real[which ? F_AttachDeactivate : F_AttachActivate]((u64)ev, (u64)h, 0, 0);
+    // the game gets an event of ours; the real reader's goes to the thread
+    if (!isFake(h)) {
+        SysEvent* real = which ? &s_realDeact[i] : &s_realAct[i];
+        const u32 rc = (u32)s_real[which ? F_AttachDeactivate : F_AttachActivate]((u64)real, (u64)h, 0, 0);
+        if (which) s_realDeactOk[i] = rc == 0;
+        else s_realActOk[i] = rc == 0;
+    }
+    osCreateSystemEvent(ev, 1 /* AutoClear */, false);
+    if (which) s_gameDeact[i] = ev;
+    else s_gameAct[i] = ev;
+    startThread();
+    return 0;
+}
+static u32 hAttachActivate(void* ev, const DeviceHandle* h) { return hAttachEvent(0, ev, h); }
+static u32 hAttachDeactivate(void* ev, const DeviceHandle* h) { return hAttachEvent(1, ev, h); }
+
+static u32 hStartDetection(const DeviceHandle* h) {
+    g_block.calls[NX2C_StartDetection]++;
+    const int i = devIndex(h);
+    u32 rc = 0;
+    if (!isFake(h)) rc = (u32)s_real[F_StartDetection]((u64)h, 0, 0, 0);
+    if (i >= 0) {
+        if (rc == 0 || (s_tagOn && i == s_vdev)) s_detecting[i] = true;
+        setStatus(NX2AMIIBO_DETECTING, true);
+        // an amiibo placed before the game looked for one
+        if (s_tagOn && (s_vdev < 0 || s_vdev == i)) {
+            s_vdev = i;
+            tagOn();
+            rc = 0;
+        }
+    }
+    return rc;
+}
+
+static u32 hStopDetection(const DeviceHandle* h) {
+    g_block.calls[NX2C_StopDetection]++;
+    const int i = devIndex(h);
+    u32 rc = 0;
+    if (!isFake(h)) rc = (u32)s_real[F_StopDetection]((u64)h, 0, 0, 0);
+    if (i >= 0) {
+        s_detecting[i] = false;
+        if (i == s_vdev && s_tagOn) {
+            // detection ends: the game is done with it. A tapped amiibo is off now;
+            // one that stays is shown again at the next StartDetection.
+            s_mounted = false;
+            setStatus(NX2AMIIBO_MOUNTED, false);
+            if (!g_block.keep) tagOff();
+            rc = 0;
+        }
+    }
+    bool any = false;
+    for (int k = 0; k < MAX_DEV; k++) any |= s_detecting[k];
+    setStatus(NX2AMIIBO_DETECTING, any);
+    return rc;
+}
+
+static u32 hGetDeviceState(const DeviceHandle* h) {
+    g_block.calls[NX2C_GetDeviceState]++;
+    u32 st;
+    const int i = devIndex(h);
+    if (virtualFor(h)) {
+        if (!s_detecting[i < 0 ? 0 : i]) st = StateInit;
+        else if (!s_tagOn) st = StateSearch;
+        else st = s_mounted ? StateMount : StateActive;
+    } else if (isFake(h)) {
+        st = s_detecting[0] ? StateSearch : StateInit;
+    } else {
+        st = (u32)s_real[F_GetDeviceState]((u64)h, 0, 0, 0);
+    }
+    g_block.game_state = st;
+    return st;
+}
+
+static u32 mountCommon(const DeviceHandle* h) {
+    s_mounted = true;
+    setStatus(NX2AMIIBO_MOUNTED, true);
+    (void)h;
+    return 0;
+}
+static u32 hMount3(const DeviceHandle* h, u32 type, u32 target) {
+    g_block.calls[NX2C_Mount]++;
+    if (virtualFor(h)) return mountCommon(h);
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_Mount3]((u64)h, type, target, 0);
+}
+static u32 hMount2(const DeviceHandle* h, u32 type) {
+    g_block.calls[NX2C_Mount]++;
+    if (virtualFor(h)) return mountCommon(h);
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_Mount2]((u64)h, type, 0, 0);
+}
+
+static u32 hUnmount(const DeviceHandle* h) {
+    g_block.calls[NX2C_Unmount]++;
+    if (virtualFor(h)) {
+        s_mounted = false;
+        setStatus(NX2AMIIBO_MOUNTED, false);
+        // a tap: lifted 1.5 s after the game is done with it
+        s_removeAt = armGetSystemTick() + armGetSystemTickFreq() * 3 / 2;
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_Unmount]((u64)h, 0, 0, 0);
+}
+
+static u32 hGetModelInfo(u8* out, const DeviceHandle* h) {
+    g_block.calls[NX2C_GetModelInfo]++;
+    if (virtualFor(h)) {
+        if (!s_mounted) return ResultNeedRestart;
+        for (int k = 0; k < 0x40; k++) out[k] = g_block.model[k];
+        g_block.served++;
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_GetModelInfo]((u64)out, (u64)h, 0, 0);
+}
+
+static u32 hGetTagInfo(u8* out, const DeviceHandle* h) {
+    g_block.calls[NX2C_GetTagInfo]++;
+    if (virtualFor(h)) {
+        memset(out, 0, 0x58);
+        for (int k = 0; k < 10; k++) out[k] = g_block.uid[k];
+        out[10] = g_block.uid_len ? g_block.uid_len : 7;
+        *(u32*)(out + 0x20) = 1;   // protocol: type A
+        *(u32*)(out + 0x24) = 2;   // tag type: type 2
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_GetTagInfo]((u64)out, (u64)h, 0, 0);
+}
+
+static u32 hGetCommonInfo(u8* out, const DeviceHandle* h) {
+    g_block.calls[NX2C_GetCommonInfo]++;
+    if (virtualFor(h)) {
+        if (!s_mounted) return ResultNeedRestart;
+        memset(out, 0, 0x40);
+        *(u16*)(out + 0) = g_block.year ? g_block.year : 2024;
+        out[2] = g_block.month ? g_block.month : 1;
+        out[3] = g_block.day ? g_block.day : 1;
+        *(u16*)(out + 4) = g_block.write_counter;
+        out[6] = g_block.version_byte;
+        *(u32*)(out + 8) = 0xD8;   // application area size
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_GetCommonInfo]((u64)out, (u64)h, 0, 0);
+}
+
+static u32 hGetNpadId(u32* out, const DeviceHandle* h) {
+    g_block.calls[NX2C_GetNpadId]++;
+    if (isFake(h)) {
+        *out = 0;   // player 1
+        return 0;
+    }
+    return (u32)s_real[F_GetNpadId]((u64)out, (u64)h, 0, 0);
+}
+
+// ---------------------------------------------------------------- install
+
+typedef struct { const char* sym; int idx; const void* hook; } HookDef;
+static const HookDef kHooks[] = {
+    {"_ZN2nn3nfp10InitializeEv", F_Initialize, (const void*)hInitialize},
+    {"_ZN2nn3nfp8FinalizeEv", F_Finalize, (const void*)hFinalize},
+    {"_ZN2nn3nfp11ListDevicesEPNS0_12DeviceHandleEPii", F_ListDevices, (const void*)hListDevices},
+    {"_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE", F_StartDetection, (const void*)hStartDetection},
+    {"_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE", F_StopDetection, (const void*)hStopDetection},
+    {"_ZN2nn3nfp14GetDeviceStateERKNS0_12DeviceHandleE", F_GetDeviceState, (const void*)hGetDeviceState},
+    {"_ZN2nn3nfp5MountERKNS0_12DeviceHandleENS0_9ModelTypeENS0_11MountTargetE", F_Mount3, (const void*)hMount3},
+    {"_ZN2nn3nfp5MountERKNS0_12DeviceHandleENS0_9ModelTypeE", F_Mount2, (const void*)hMount2},
+    {"_ZN2nn3nfp7UnmountERKNS0_12DeviceHandleE", F_Unmount, (const void*)hUnmount},
+    {"_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE", F_GetModelInfo, (const void*)hGetModelInfo},
+    {"_ZN2nn3nfp10GetTagInfoEPNS0_7TagInfoERKNS0_12DeviceHandleE", F_GetTagInfo, (const void*)hGetTagInfo},
+    {"_ZN2nn3nfp13GetCommonInfoEPNS0_10CommonInfoERKNS0_12DeviceHandleE", F_GetCommonInfo, (const void*)hGetCommonInfo},
+    {"_ZN2nn3nfp19AttachActivateEventEPNS_2os15SystemEventTypeERKNS0_12DeviceHandleE", F_AttachActivate, (const void*)hAttachActivate},
+    {"_ZN2nn3nfp21AttachDeactivateEventEPNS_2os15SystemEventTypeERKNS0_12DeviceHandleE", F_AttachDeactivate, (const void*)hAttachDeactivate},
+    {"_ZN2nn3nfp9GetNpadIdEPjRKNS0_12DeviceHandleE", F_GetNpadId, (const void*)hGetNpadId},
+};
+
+static void hook(void) {
+    findModules();
+    const u64 self = (u64)&hook;
+    // everything or nothing: a game must not see half of the hooks
+    for (unsigned k = 0; k < sizeof(kHooks) / sizeof(kHooks[0]); k++) {
+        const u64 real = findDefinition(kHooks[k].sym, self, NULL, NULL);
+        s_real[kHooks[k].idx] = (Fn)real;
+    }
+    static const int kNeeded[] = {F_Initialize, F_ListDevices, F_StartDetection, F_StopDetection,
+                                  F_GetDeviceState, F_Unmount, F_GetModelInfo, F_AttachActivate,
+                                  F_AttachDeactivate};
+    for (unsigned k = 0; k < sizeof(kNeeded) / sizeof(kNeeded[0]); k++)
+        if (!s_real[kNeeded[k]]) return;
+    if (!osCreateSystemEvent || !osSignalSystemEvent || !osTryWaitSystemEvent || !osCreateThread)
+        return;
+    u32 patched = 0;
+    for (unsigned k = 0; k < sizeof(kHooks) / sizeof(kHooks[0]); k++) {
+        const u64 real = (u64)s_real[kHooks[k].idx];
+        if (real) patched += patchImports(kHooks[k].sym, real, (u64)kHooks[k].hook, self, 0);
+    }
+    g_block.hooked_slots = patched;
+    setStatus(NX2AMIIBO_HOOKED, patched != 0);
+}
+
+/// rtld runs this (DT_INIT) after it relocated the game's modules, before the game's main.
+HIDDEN void nx2amiiboInit(void) {
+    hook();
+}

@@ -1,0 +1,6 @@
+module/build/
+overlay/build*/
+overlay/out/
+*.elf
+*.nacp
+*.ovl

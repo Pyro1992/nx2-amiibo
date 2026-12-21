@@ -1,0 +1,52 @@
+// The block the in-game amiibo module keeps first in its read-write data. The overlay
+// finds it through kaiHEN's ro:dmnt (magic at the start of the region), reads the
+// status and writes the amiibo to place. Shared by both; plain C.
+#pragma once
+#include <stdint.h>
+
+#define NX2AMIIBO_MAGIC "NX2AMB01"
+#define NX2AMIIBO_VERSION 1
+
+// status bits (module)
+#define NX2AMIIBO_HOOKED        (1u << 0)   // at least one nn::nfp import redirected
+#define NX2AMIIBO_THREAD        (1u << 1)   // the event thread runs
+#define NX2AMIIBO_INITIALIZED   (1u << 2)   // the game called nn::nfp::Initialize
+#define NX2AMIIBO_DETECTING     (1u << 3)   // the game searches for a tag
+#define NX2AMIIBO_TAG_ON        (1u << 4)   // the virtual amiibo lies on the reader
+#define NX2AMIIBO_MOUNTED       (1u << 5)   // the game has it mounted
+#define NX2AMIIBO_FAKE_DEVICE   (1u << 6)   // no real NFC reader: a virtual one is listed
+
+// call counters (module), index into calls[]
+enum {
+    NX2C_Initialize, NX2C_Finalize, NX2C_ListDevices, NX2C_StartDetection, NX2C_StopDetection,
+    NX2C_GetDeviceState, NX2C_Mount, NX2C_Unmount, NX2C_GetModelInfo, NX2C_GetTagInfo,
+    NX2C_GetCommonInfo, NX2C_AttachActivate, NX2C_AttachDeactivate, NX2C_GetNpadId,
+    NX2C_Activated, NX2C_Deactivated, NX2C_Count
+};
+
+typedef struct Nx2AmiiboBlock {
+    char magic[8] __attribute__((nonstring));   // NX2AMIIBO_MAGIC, no NUL
+    uint32_t version;
+    uint32_t status;          // NX2AMIIBO_* (module)
+    uint32_t hooked_slots;    // import slots redirected (module)
+    uint32_t modules;         // modules seen (module)
+    uint32_t calls[NX2C_Count];
+    uint32_t game_state;      // the last DeviceState the module reported
+    uint32_t served;          // amiibo the game read (GetModelInfo answered)
+    // written by the overlay: fill the fields, then bump place_seq (or remove_seq)
+    uint32_t place_seq;       // != the module's taken_seq: a new amiibo to place
+    uint32_t remove_seq;      // != the module's removed_seq: take it off the reader
+    uint32_t keep;            // 1: stays on the reader after the game read it
+    uint32_t taken_seq;       // (module) the place_seq it took
+    uint32_t removed_seq;     // (module) the remove_seq it handled
+    uint8_t model[0x40];      // nn::nfp::ModelInfo as the game gets it
+    uint8_t uid[10];
+    uint8_t uid_len;
+    uint8_t _pad;
+    uint16_t write_counter;
+    uint16_t year;
+    uint8_t month, day;
+    uint8_t version_byte;
+    uint8_t _pad2;
+    char name[48];            // shown by the overlay only
+} Nx2AmiiboBlock;
