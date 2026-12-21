@@ -86,7 +86,7 @@ devkitPro (devkitA64, libnx) with the Switch 2 toolchain additions, plus portlib
 freetype, harfbuzz, libpng, lz4.
 
 ```
-cd module  && make             # game module (two builds: with and without own attach)
+cd module  && make && make ATTACH=1 OUT=build-attach   # game module: normal + self-attach build
 cd manager && ./gen-modules.sh && make
 cd overlay && make ounce       # needs libultrahand (Switch 2 branch) in overlay/lib/libultrahand
 ```
