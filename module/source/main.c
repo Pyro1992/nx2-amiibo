@@ -21,6 +21,35 @@
 #include <switch/kernel/svc.h>
 #include "../../common/nx2amiibo_block.h"
 
+#ifdef NX2AMIIBO_ATTACH
+// For a game kaiHEN's attach module is off for (kaihen.ini [game.<id>] attach = 0, TotK):
+// the module gives RO the game's process itself, as kaiHEN's attach.c does, so the
+// overlay can reach it. Never together with the attach module in the same game.
+#include <switch/sf/service.h>
+#include <kaihen/protocol.h>
+
+extern Result nnSmInitialize(void) __asm__("_ZN2nn2sm10InitializeEv") __attribute__((weak));
+extern void nnSmFinalize(void) __asm__("_ZN2nn2sm8FinalizeEv") __attribute__((weak));
+extern Result nnSmGetServiceHandle(Handle* out, const char* name, size_t length)
+    __asm__("_ZN2nn2sm16GetServiceHandleEPNS_3svc6HandleEPKcm") __attribute__((weak));
+
+static void attach(void) {
+    if (!nnSmInitialize || !nnSmFinalize || !nnSmGetServiceHandle) return;
+    if (R_FAILED(nnSmInitialize())) return;
+    static const char Name[] = "ldr:ro";
+    Handle session = INVALID_HANDLE;
+    const Result rc = nnSmGetServiceHandle(&session, Name, sizeof(Name) - 1);
+    nnSmFinalize();
+    if (R_FAILED(rc)) return;
+    Service ro;
+    serviceCreate(&ro, session);
+    const u64 pid_placeholder = 0;
+    if (R_FAILED(serviceDispatchIn(&ro, KaihenRoCommand_AttachProcess, pid_placeholder,
+            .in_send_pid = true, .in_num_handles = 1, .in_handles = {CUR_PROCESS_HANDLE})))
+        serviceClose(&ro);
+}
+#endif
+
 #define HIDDEN __attribute__((visibility("hidden")))
 
 /// rtld keeps its record of this module here; MOD0 points at it.
@@ -419,5 +448,8 @@ static void hook(void) {
 
 /// rtld runs this (DT_INIT) after it relocated the game's modules, before the game's main.
 HIDDEN void nx2amiiboInit(void) {
+#ifdef NX2AMIIBO_ATTACH
+    attach();
+#endif
     hook();
 }

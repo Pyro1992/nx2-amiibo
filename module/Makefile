@@ -8,7 +8,7 @@ PREFIX := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 
 OUT ?= build
 ARCH := $(SWITCH2_CPU) -mtp=soft -fPIC -mbranch-protection=standard
-CFLAGS := $(ARCH) -std=gnu11 -O2 -Wall -Wextra -Werror -fvisibility=hidden \
+CFLAGS := $(ARCH) $(if $(ATTACH),-DNX2AMIIBO_ATTACH=1) -std=gnu11 -O2 -Wall -Wextra -Werror -fvisibility=hidden \
     -ffunction-sections -fno-stack-protector -MMD -MP \
     -D__SWITCH__ -D__SWITCH2__ -I$(LIBOUNCE)/include -I$(KAIHEN_INC)
 
