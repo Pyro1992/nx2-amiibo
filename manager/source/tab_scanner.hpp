@@ -195,7 +195,7 @@ inline void draw() {
     } else {
         g_r.textCentered(g_state, cx, ly + 340, 22, cText, lw - 40);
     }
-    g_r.textCentered("Gespeichert wird nach sdmc:/emuiibo/amiibo/<Serie>/", cx, ly + lh - 40, 15, cFaint, lw - 40);
+    g_r.textCentered(L("Gespeichert wird nach sdmc:/emuiibo/amiibo/<Serie>/", "Saved to sdmc:/emuiibo/amiibo/<series>/"), cx, ly + lh - 40, 15, cFaint, lw - 40);
 
     // this session's scans
     const int rx = lx + lw + 20, rw = gfx::W - rx - 24;
