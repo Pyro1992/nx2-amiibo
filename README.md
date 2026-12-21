@@ -197,14 +197,30 @@ Then delete `switch/nx2-amiibo/`, `switch/.overlays/nx2-amiibo.ovl` and
 
 ## Building
 
-devkitPro (devkitA64, libnx) with the Switch 2 toolchain additions, plus portlibs curl,
-freetype, harfbuzz, libpng, lz4.
+You need devkitPro with the Switch 2 devkit from
+[ouncebrew/ounce-devkit](https://github.com/ouncebrew/ounce-devkit) (libounce, libkaihen;
+its Docker image works too), and the Switch portlibs curl, freetype, harfbuzz, libpng and lz4.
+
+The overlay's libultrahand (Switch 2 branch) needs a **newer libkaihen than the last
+kaiHEN release** (20261201.1). Build it from kaiHEN's current source first:
 
 ```
-cd module  && make && make ATTACH=1 OUT=build-attach && make ATTACH=1 FPS=1 OUT=build-fps
-cd manager && ./gen-modules.sh && make
-cd overlay && make ounce       # needs libultrahand (Switch 2 branch) in overlay/lib/libultrahand
+git clone https://github.com/ouncebrew/kaihen.git
+cd kaihen/libkaihen && make install
 ```
+
+Then:
+
+```
+git clone --recurse-submodules https://github.com/Pyro1992/nx2-amiibo.git
+cd nx2-amiibo
+cd module  && make && make ATTACH=1 OUT=build-attach && make ATTACH=1 FPS=1 OUT=build-fps && cd ..
+cd manager && ./gen-modules.sh && make && cd ..    # nx2-amiibo.nro
+cd overlay && make ounce                            # nx2-amiibo.ovl
+```
+
+`overlay/lib/libultrahand` is a submodule (ppkantorski/libultrahand, branch `nx2-develop`).
+If you cloned without `--recurse-submodules`: `git submodule update --init`.
 
 ## Credits and licenses
 
