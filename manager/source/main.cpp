@@ -3,8 +3,9 @@
 //
 // - The module goes in as subsdk8 by default: SeedSwap's stand-in and most Switch 1 mods use
 //   subsdk9, and kaiHEN renumbers every mod module into the next free slot anyway.
-// - A module that is not ours is never touched without asking: install beside it, or replace it
-//   with a backup in <game>/nx2amiibo-backup/ that is put back when the module comes out.
+// - A module that is not ours is never touched without asking: replace it (the original is kept as
+//   exefs/subsdkN.bak and put back when the module comes out), or install beside it. kaiHEN takes
+//   "subsdk9.bak" for a plain file, not a module.
 // - Which build goes in follows kaihen.ini: where kaiHEN's attach is off for the game, the build
 //   that attaches itself.
 #include <switch.h>
@@ -36,7 +37,6 @@ namespace {
 constexpr const char* kContents = "sdmc:/kaihen/contents";
 constexpr const char* kIni = "sdmc:/kaihen/config/kaihen.ini";
 constexpr const char* kMarker = "nx2amiibo.txt";
-constexpr const char* kBackupDir = "nx2amiibo-backup";
 constexpr int kPreferredSlot = 8;
 
 const uint32_t cBg = rgba(18, 20, 26), cPanel = rgba(30, 34, 43), cRow = rgba(37, 42, 53),
@@ -336,12 +336,11 @@ std::string install(Game& g, int slot, bool replaceForeign) {
     mkdir((g.dir + "/exefs").c_str(), 0777);
     std::string backup = g.backup;
     if (replaceForeign && exists(modPath(g, slot))) {
-        const std::string bdir = g.dir + "/" + kBackupDir;
-        mkdir(bdir.c_str(), 0777);
-        const std::string name = "subsdk" + std::to_string(slot);
-        remove((bdir + "/" + name).c_str());
-        if (rename(modPath(g, slot).c_str(), (bdir + "/" + name).c_str()) != 0) return "Sicherung fehlgeschlagen";
-        backup = name;
+        // subsdkN.bak, or subsdkN.bak2... when an older backup is there already
+        std::string bak = modPath(g, slot) + ".bak";
+        for (int i = 2; exists(bak); i++) bak = modPath(g, slot) + ".bak" + std::to_string(i);
+        if (rename(modPath(g, slot).c_str(), bak.c_str()) != 0) return "Sicherung fehlgeschlagen";
+        backup = bak.substr(bak.rfind('/') + 1);
     }
     size_t n;
     const u8* d = wanted(g, n);
@@ -352,10 +351,12 @@ std::string install(Game& g, int slot, bool replaceForeign) {
 
 std::string uninstall(Game& g) {
     if (g.ourSlot >= 0 && remove(modPath(g, g.ourSlot).c_str()) != 0) return "Löschen fehlgeschlagen";
-    if (!g.backup.empty()) {
-        const std::string src = g.dir + "/" + kBackupDir + "/" + g.backup, dst = g.dir + "/exefs/" + g.backup;
-        if (exists(src) && !exists(dst)) rename(src.c_str(), dst.c_str());
-        rmdir((g.dir + "/" + kBackupDir).c_str());
+    // the original back: the marker's backup, else a subsdkN.bak of our slot
+    std::string bak = g.backup;
+    if (bak.empty() && g.ourSlot >= 0 && exists(modPath(g, g.ourSlot) + ".bak")) bak = "subsdk" + std::to_string(g.ourSlot) + ".bak";
+    if (!bak.empty()) {
+        const std::string src = g.dir + "/exefs/" + bak, dst = g.dir + "/exefs/" + bak.substr(0, bak.find('.'));
+        if (exists(src) && !exists(dst) && rename(src.c_str(), dst.c_str()) != 0) return "Wiederherstellen fehlgeschlagen";
     }
     remove((g.dir + "/" + kMarker).c_str());
     rmdir((g.dir + "/exefs").c_str());   // only if empty
@@ -507,8 +508,9 @@ void toggle(Game& g, PadState& pad) {
     std::string err;
     if (g.st == St::On) {
         err = uninstall(g);
+        const bool hadBak = !g.backup.empty();
         scan(g);
-        setStatus(err.empty() ? g.name + ": Modul entfernt" + (g.backup.empty() ? "" : ", Original zurück") : err);
+        setStatus(err.empty() ? g.name + ": Modul entfernt" + (hadBak ? ", Original wiederhergestellt" : "") : err);
         return;
     }
     if (g.st == St::Update) {
@@ -530,24 +532,24 @@ void toggle(Game& g, PadState& pad) {
         std::string list;
         for (int s : g.foreign) list += (list.empty() ? "subsdk" : ", subsdk") + std::to_string(s);
         const std::string ss = list.substr(list.rfind("subsdk"));
-        std::vector<std::string> opts;
-        if (free >= 0) opts.push_back("Daneben installieren (empfohlen)");
-        opts.push_back("Ersetzen, Original sichern (" + ss + ")");
+        const int target = std::stoi(ss.substr(6));
+        std::vector<std::string> opts{"Ersetzen, Original als " + ss + ".bak sichern"};
+        if (free >= 0) opts.push_back("Daneben installieren (beide laufen)");
         const int c = choose("Hier liegt schon ein Modul",
                              {g.name, "Vorhanden: " + list + " (z. B. SeedSwap oder ein anderer Mod)",
-                              "Daneben: beide laufen, kaiHEN nummeriert sie selbst."},
+                              "Beim Ausschalten kommt das Original automatisch zurück."},
                              opts, pad);
         if (c < 0) return;
-        if (free >= 0 && c == 0) {
-            slot = free;
-        } else {
-            slot = std::stoi(ss.substr(6));
+        if (c == 0) {
+            slot = target;
             replace = true;
+        } else {
+            slot = free;
         }
     }
     err = install(g, slot, replace);
     scan(g);
-    setStatus(err.empty() ? g.name + ": Modul installiert" + (replace ? ", Original gesichert" : "") : err);
+    setStatus(err.empty() ? g.name + ": Modul installiert" + (replace ? ", Original gesichert (.bak)" : "") : err);
 }
 
 void updateAll() {
