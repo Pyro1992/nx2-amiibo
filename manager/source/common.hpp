@@ -768,6 +768,34 @@ inline void scrollbar(int x, int y, int h, int first, int visible, int total) {
 }
 
 /// A box of choices over the current screen (drawn by redraw); the index picked, or -1 for B
+/// Splits text at spaces into lines of at most maxW (layout units) at size px
+inline std::vector<std::string> wrapText(const std::string& t, int px, int maxW) {
+    std::vector<std::string> out;
+    std::string line, word;
+    auto flush = [&] {
+        if (!line.empty()) out.push_back(line);
+        line.clear();
+    };
+    for (size_t i = 0; i <= t.size(); i++) {
+        if (i < t.size() && t[i] != ' ') {
+            word += t[i];
+            continue;
+        }
+        if (word.empty()) continue;
+        const std::string cand = line.empty() ? word : line + " " + word;
+        if (!line.empty() && g_r.textWidth(cand, px) > maxW) {
+            flush();
+            line = word;
+        } else {
+            line = cand;
+        }
+        word.clear();
+    }
+    flush();
+    if (out.empty()) out.push_back("");
+    return out;
+}
+
 template <class Redraw>
 int choose(const std::string& title, const std::vector<std::string>& lines, const std::vector<std::string>& opts, Redraw redraw) {
     int sel = 0;
@@ -780,13 +808,20 @@ int choose(const std::string& title, const std::vector<std::string>& lines, cons
         if (d & HidNpadButton_AnyDown) sel = (sel + 1) % (int)opts.size();
         redraw();
         g_r.rect(0, 0, gfx::W, gfx::H, cShade);
-        const int w = 740, h = 120 + (int)lines.size() * 28 + (int)opts.size() * 58, x = (gfx::W - w) / 2, y = (gfx::H - h) / 2;
+        const int w = 860;
+        // long lines wrap at spaces; a warning line stands out
+        std::vector<std::pair<std::string, uint32_t>> rows;
+        for (const auto& l : lines) {
+            const bool warn = l.rfind("WARNUNG", 0) == 0 || l.rfind("WARNING", 0) == 0;
+            for (const auto& part : wrapText(l, 18, w - 60)) rows.push_back({part, warn ? cYellow : cDim});
+        }
+        const int h = 120 + (int)rows.size() * 28 + (int)opts.size() * 58, x = (gfx::W - w) / 2, y = (gfx::H - h) / 2;
         g_r.rect(x, y, w, h, cPanel, 20);
         g_r.rect(x, y, w, 6, cTabColour[g_tab], 3);
         g_r.textCentered(title, gfx::W / 2, y + 24, 26, cText, w - 40);
         int ty = y + 70;
-        for (auto& l : lines) {
-            g_r.textCentered(l, gfx::W / 2, ty, 18, cDim, w - 40);
+        for (auto& r : rows) {
+            g_r.textCentered(r.first, gfx::W / 2, ty, 18, r.second, w - 40);
             ty += 28;
         }
         ty += 10;
