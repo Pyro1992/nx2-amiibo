@@ -4,3 +4,7 @@ overlay/out/
 *.elf
 *.nacp
 *.ovl
+manager/build/
+manager/*.nro
+manager/*.nacp
+manager/*.elf
