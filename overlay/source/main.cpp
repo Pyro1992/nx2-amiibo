@@ -31,7 +31,8 @@ constexpr const char* kDir = "sdmc:/emuiibo/amiibo";
 // ---------------------------------------------------------------- amiibo files
 
 struct Amiibo {
-    std::string folder;
+    std::string folder;      // relative to kDir: "<name>" or "<series>/<name>_<id>" (AmiiboGenerator)
+    std::string group;       // the series folder, empty for top-level ones
     std::string name;
     Nx2AmiiboBlock fill{};   // model, uid, dates, counter, name
 };
@@ -77,7 +78,12 @@ bool loadAmiibo(const std::string& folder, Amiibo& a) {
                series = jsonNum(j, "series", idp);
     if (gcid < 0 || var < 0 || type < 0 || num < 0 || series < 0) return false;
     a.folder = folder;
-    a.name = folder;
+    {
+        const std::string jn = jsonStr(j, "name");
+        const size_t slash = folder.rfind('/');
+        a.name = !jn.empty() ? jn : (slash == std::string::npos ? folder : folder.substr(slash + 1));
+        a.group = slash == std::string::npos ? std::string() : folder.substr(0, slash);
+    }
     Nx2AmiiboBlock& b = a.fill;
     // nn::nfp::ModelInfo as emuiibo makes it: character id (u16 + variant), series, number, type
     b.model[0] = gcid & 0xff;
@@ -146,7 +152,8 @@ bool loadAmiibo(const std::string& folder, Amiibo& a) {
 /// Saves the game's save data of the figure on the reader to its folder, emuiibo's layout
 bool saveArea(const Nx2AmiiboBlock& b, u64 programId) {
     if (!b.area_exists || !b.name[0]) return false;
-    const std::string dir = std::string(kDir) + "/" + b.name;
+    const std::string rel = g_placedFolder.compare(0, std::strlen(b.name), b.name) == 0 ? g_placedFolder : std::string(b.name);
+    const std::string dir = std::string(kDir) + "/" + rel;
     mkdir((dir + "/areas").c_str(), 0777);
     char f[64];
     std::snprintf(f, sizeof(f), "/areas/0x%08X.bin", b.area_access_id);
@@ -188,15 +195,31 @@ std::vector<Amiibo> listAmiibo() {
         while (dirent* e = readdir(d)) {
             if (e->d_name[0] == '.') continue;
             Amiibo a;
-            if (loadAmiibo(e->d_name, a)) v.push_back(a);
+            if (loadAmiibo(e->d_name, a)) {
+                v.push_back(a);
+                continue;
+            }
+            // a series folder (AmiiboGenerator's layout): its amiibo one level down
+            const std::string sub = std::string(kDir) + "/" + e->d_name;
+            if (DIR* d2 = opendir(sub.c_str())) {
+                while (dirent* e2 = readdir(d2)) {
+                    if (e2->d_name[0] == '.') continue;
+                    Amiibo b;
+                    if (loadAmiibo(std::string(e->d_name) + "/" + e2->d_name, b)) v.push_back(b);
+                }
+                closedir(d2);
+            }
         }
         closedir(d);
     }
     std::sort(v.begin(), v.end(), [](const Amiibo& x, const Amiibo& y) {
+        if (x.group != y.group) return x.group.empty() || (!y.group.empty() && strcasecmp(x.group.c_str(), y.group.c_str()) < 0);
         return strcasecmp(x.name.c_str(), y.name.c_str()) < 0;
     });
     return v;
 }
+
+std::string g_placedFolder;   // the full folder of the amiibo placed last (the block holds 47 bytes of it)
 
 // ---------------------------------------------------------------- the game's module
 
@@ -404,8 +427,6 @@ class AmiiboGui : public tsl::Gui {
     tsl::elm::ListItem* m_status = nullptr;
     tsl::elm::ListItem* m_info = nullptr;
     tsl::elm::ListItem* m_diag = nullptr;
-    tsl::elm::ListItem* m_cand[12] = {};
-    tsl::elm::ListItem* m_skip[3] = {};
     u64 m_next = 0;
 
 public:
@@ -418,8 +439,7 @@ public:
         list->addItem(m_status);
         m_info = new tsl::elm::ListItem("Gelesen", "-");
         list->addItem(m_info);
-        m_diag = new tsl::elm::ListItem("Diagnose", "-");
-        list->addItem(m_diag);
+
 
         auto* remove = new tsl::elm::ListItem("Amiibo entfernen");
         remove->setClickListener([this](u64 keys) {
@@ -436,25 +456,21 @@ public:
         });
         list->addItem(keep);
 
-        list->addItem(new tsl::elm::CategoryHeader("Module (Diagnose)"));
-        for (int i = 0; i < 3; i++) {
-            m_skip[i] = new tsl::elm::ListItem(i == 0 ? "Heap" : i == 1 ? "Alias" : "Stack", "-");
-            list->addItem(m_skip[i]);
-        }
-        for (int i = 0; i < 12; i++) {
-            m_cand[i] = new tsl::elm::ListItem("#" + std::to_string(i), "-");
-            list->addItem(m_cand[i]);
-        }
-
         const std::vector<Amiibo> all = listAmiibo();
         list->addItem(new tsl::elm::CategoryHeader("Amiibos (" + std::to_string(all.size()) + ")  \uE0E0 auflegen"));
         if (all.empty()) list->addItem(new tsl::elm::ListItem("Keine in sdmc:/emuiibo/amiibo", "", true));
+        std::string group = "\x01";
         for (const auto& a : all) {
+            if (a.group != group) {
+                group = a.group;
+                if (!group.empty()) list->addItem(new tsl::elm::CategoryHeader(group));
+            }
             auto* item = new tsl::elm::ListItem(a.name);
             item->setClickListener([this, a](u64 keys) {
                 if (!(keys & KEY_A)) return false;
                 if (place(a)) {
                     g_lastPlaced = a.name;
+                    g_placedFolder = a.folder;
                     notify(a.name + " aufgelegt");
                 } else {
                     notify("Kein Spiel mit Amiibo-Modul");
@@ -491,21 +507,8 @@ public:
         }
         if (c == Conn::Ok) {
             char t[64];
-            std::snprintf(t, sizeof(t), "%u mal (S%02X N%u F%u M%u)", b.served, b.status, b.hooked_slots,
-                          b.fail_step, b.modules);
+            std::snprintf(t, sizeof(t), "%u mal", b.served);
             m_info->setValue(t);
-            std::snprintf(t, sizeof(t), "D%06X I%06X O%02X", b.defs_found, b.imports_seen, b.os_found);
-            m_diag->setValue(t);
-            for (int i = 0; i < 3; i++) {
-                std::snprintf(t, sizeof(t), "%010lX-%010lX", b.skip[i][0], b.skip[i][1]);
-                m_skip[i]->setValue(t);
-            }
-            for (u32 i = 0; i < 12; i++) {
-                if (i >= b.cand_used) { m_cand[i]->setValue("-"); continue; }
-                const auto& c = b.cand[i];
-                std::snprintf(t, sizeof(t), "%lX E%u S%u T%u", c.base & 0xFFFFFF, c.result, c.nsym, c.tables);
-                m_cand[i]->setValue(t);
-            }
         } else {
             m_info->setValue("-");
         }
