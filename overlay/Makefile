@@ -42,7 +42,7 @@ include ${TOPDIR}/lib/libultrahand/ultrahand_rules.mk
 #---------------------------------------------------------------------------------
 APP_TITLE	:= NX2 Amiibo
 APP_AUTHOR	:= Pyro1992
-APP_VERSION	:= 0.3.1
+APP_VERSION	:= 1.0.0
 TARGET		:= nx2-amiibo
 BUILD		:= build
 SOURCES		:= source
