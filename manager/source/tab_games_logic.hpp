@@ -124,7 +124,9 @@ const u8* wanted(const Game& g, size_t& n) {
 }
 
 void scan(Game& g) {
-    g.selfAttach = !kaihenAttach(g.appId & ~(u64)0xFFF);
+    // kaiHEN adds its attach module to Switch 2 games (04...) only (layeredfs/codefs_mount.cpp:
+    // "(requested_program_id >> 56) == 0x04"): Switch 1 games always get the build that attaches itself.
+    g.selfAttach = (g.appId >> 56) != 0x04 || !kaihenAttach(g.appId & ~(u64)0xFFF);
     g.ourSlot = -1;
     g.foreign.clear();
     g.backup.clear();
