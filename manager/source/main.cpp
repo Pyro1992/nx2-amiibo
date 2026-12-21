@@ -16,6 +16,7 @@
 #include "tab_scanner.hpp"
 #include "tab_games.hpp"
 #include "tab_showcase.hpp"
+#include "tab_settings.hpp"
 
 using namespace app;
 
@@ -39,24 +40,59 @@ void enterTab(int tab) {
     if (tab == 3) games::ensureLoaded();
 }
 
+/// Up to 0.5 pictures were kept at most 256 high: those go once, so they come again at full size
+void dropSmallPictures() {
+    const std::string marker = std::string(kImgDir) + "/.full";
+    if (exists(marker)) return;
+    for (const std::string& f : listDir(kImgDir, false)) {
+        if (f.size() < 5 || f.compare(f.size() - 4, 4, ".png") != 0) continue;
+        const std::string p = std::string(kImgDir) + "/" + f;
+        unsigned char h[24];
+        FILE* fp = fopen(p.c_str(), "rb");
+        if (!fp) continue;
+        const bool ok = fread(h, 1, 24, fp) == 24;
+        fclose(fp);
+        if (ok && ((h[20] << 24) | (h[21] << 16) | (h[22] << 8) | h[23]) == 256) remove(p.c_str());
+    }
+    mkdir("sdmc:/emuiibo", 0777);
+    mkdir(kImgDir, 0777);
+    writeText(marker, "pictures at full size\n");
+}
+
 }  // namespace
 
-int main(int, char**) {
+int main(int argc, char** argv) {
     padConfigureInput(8, HidNpadStyleSet_NpadStandard);
     padInitializeAny(&g_pad);
     initLanguage();
+    settings::load();
+    if (argc > 0 && argv[0] && std::strncmp(argv[0], "sdmc:/", 6) == 0) settings::g_selfPath = argv[0];
     if (!g_r.init()) return 1;
     makeBackground();
     mkdir("sdmc:/switch", 0777);
-    progress("NX2 Amiibo", "Sammlung wird gelesen ...", 0, 1);
+    progress("NX2 Amiibo", L("Sammlung wird gelesen ...", "Reading the collection ..."), 0, 1);
     g_dl.start();
+    dropSmallPictures();
     scanOwned();
     enterTab(0);
+    if (settings::g_autoCheck) settings::checkInBackground();
 
     while (appletMainLoop()) {
         padUpdate(&g_pad);
         const u64 down = padGetButtonsDown(&g_pad), held = padGetButtons(&g_pad);
-        if (down & HidNpadButton_Plus) break;
+        if (settings::g_open) {
+            settings::input(down, repeatDirs(down, held));
+            if (settings::g_quit) break;
+            if (settings::g_open) settings::drawPage();
+            else drawTab();
+            g_r.present();
+            svcSleepThread(16'000'000);
+            continue;
+        }
+        if ((down & HidNpadButton_Plus) && !showcase::g_open) {
+            settings::open();
+            continue;
+        }
         if (showcase::g_open) {
             g_pics.frame();
             showcase::input(down, held);
@@ -83,8 +119,12 @@ int main(int, char**) {
         }
         drawTab();
         g_r.present();
+        // the start-up update check came back with a newer version: ask once
+        settings::startupPrompt([] { drawTab(); });
+        if (settings::g_quit) break;
         svcSleepThread(16'000'000);
     }
+    settings::stopThread();
     scanner::stop();
     games::exit();
     g_dl.stop();

@@ -15,6 +15,23 @@ inline bool g_open = false;
 inline int g_idx = 0;                              // index into collection::g_view
 inline std::vector<uint32_t> g_bg;
 inline gfx::Image g_back;                          // the back of the card (details)
+inline gfx::Image g_big;                           // the picture, doubled with a sharp filter
+inline u64 g_bigId = ~0ull;
+inline const gfx::Image* g_bigSrc = nullptr;
+
+/// The pictures are small (~300 px); doubled once with Catmull-Rom they stay crisp when large
+inline const gfx::Image* sharpPicture(u64 id, const gfx::Image* im) {
+    if (!im || !im->ok()) return im;
+    if (g_bigId == id && g_bigSrc == im && g_big.ok()) return &g_big;
+    const int f = im->h < 500 ? 2 : 1;
+    if (f == 1) return im;
+    g_big.w = im->w * f, g_big.h = im->h * f;
+    g_big.px.assign(g_big.w * g_big.h, 0);
+    stbir_resize_uint8_generic((const unsigned char*)im->px.data(), im->w, im->h, im->w * 4, (unsigned char*)g_big.px.data(), g_big.w,
+                               g_big.h, g_big.w * 4, 4, 3, 0, STBIR_EDGE_CLAMP, STBIR_FILTER_CATMULLROM, STBIR_COLORSPACE_SRGB, nullptr);
+    g_bigId = id, g_bigSrc = im;
+    return &g_big;
+}
 inline uint32_t g_acc = 0;
 inline float g_yaw = 0, g_pitch = 0, g_yawT = 0, g_pitchT = 0, g_zoom = 1, g_zoomT = 1, g_panX = 0, g_panY = 0;
 inline float g_gyroYaw = 0, g_gyroPitch = 0;
@@ -28,7 +45,6 @@ struct Mote {
 };
 inline std::vector<Mote> g_motes;
 
-inline const char* L(const char* de, const char* en) { return g_de ? de : en; }
 
 // ---------------------------------------------------------------- colours
 
@@ -55,26 +71,28 @@ inline uint8_t ch(uint32_t c, int s) { return (c >> s) & 0xff; }
 
 // ---------------------------------------------------------------- shapes
 
-/// Soft filled ellipse: full colour inside, fading out over "soft" pixels
-inline void ellipse(float cx, float cy, float rx, float ry, uint32_t c, float soft = 1.5f, int alphaMax = 255) {
+/// Soft filled ellipse (layout units in, drawn in pixels): full colour inside, fading out over "soft" pixels
+inline void ellipse(float lcx, float lcy, float lrx, float lry, uint32_t c, float soft = 1.5f, int alphaMax = 255) {
+    const float cx = lcx * gfx::S, cy = lcy * gfx::S, rx = lrx * gfx::S, ry = lry * gfx::S;
     const int x0 = (int)(cx - rx - soft), x1 = (int)(cx + rx + soft), y0 = (int)(cy - ry - soft), y1 = (int)(cy + ry + soft);
     for (int y = y0; y <= y1; y++)
         for (int x = x0; x <= x1; x++) {
-            const float dx = (x - cx) / rx, dy = (y - cy) / ry;
+            const float dx = (x + 0.5f - cx) / rx, dy = (y + 0.5f - cy) / ry;
             const float d = (std::sqrt(dx * dx + dy * dy) - 1.0f) * std::min(rx, ry);   // ~pixels outside the edge
             if (d >= soft) continue;
             const float a = d <= -soft ? 1.0f : 0.5f - d / (2 * soft);
-            g_r.blend(x, y, c, (int)(a * alphaMax));
+            g_r.blendP(x, y, c, (int)(a * alphaMax));
         }
 }
 
-/// Radial glow: alpha falls off with the square of the distance
-inline void glow(float cx, float cy, float rx, float ry, uint32_t c, int alphaMax) {
+/// Radial glow: alpha falls off with the square of the distance (layout units in)
+inline void glow(float lcx, float lcy, float lrx, float lry, uint32_t c, int alphaMax) {
+    const float cx = lcx * gfx::S, cy = lcy * gfx::S, rx = lrx * gfx::S, ry = lry * gfx::S;
     for (int y = (int)(cy - ry); y <= (int)(cy + ry); y++)
         for (int x = (int)(cx - rx); x <= (int)(cx + rx); x++) {
             const float dx = (x - cx) / rx, dy = (y - cy) / ry, d = dx * dx + dy * dy;
             if (d >= 1) continue;
-            g_r.blend(x, y, c, (int)((1 - d) * (1 - d) * alphaMax));
+            g_r.blendP(x, y, c, (int)((1 - d) * (1 - d) * alphaMax));
         }
 }
 
@@ -83,7 +101,8 @@ inline void glow(float cx, float cy, float rx, float ry, uint32_t c, int alphaMa
 /// Draws the picture as a flat card standing at (px, py) (the middle of its lower edge), w x h pixels,
 /// turned by yaw (around the vertical axis) and pitch (tipped back / forward), in perspective.
 /// The back (|yaw| > 90 degrees) shows "back" mirrored the right way round. Light and a glare follow the turn.
-inline void card3d(const gfx::Image& front, const gfx::Image* back, float px, float py, float w, float h, float yaw, float pitch) {
+inline void card3d(const gfx::Image& front, const gfx::Image* back, float lpx, float lpy, float lw, float lh, float yaw, float pitch) {
+    const float px = lpx * gfx::S, py = lpy * gfx::S, w = lw * gfx::S, h = lh * gfx::S;
     const float ca = std::cos(yaw), sa = std::sin(yaw), cb = std::cos(pitch), sb = std::sin(pitch);
     const bool showBack = ca < 0;
     const gfx::Image& im = showBack && back && back->ok() ? *back : front;
@@ -91,7 +110,7 @@ inline void card3d(const gfx::Image& front, const gfx::Image* back, float px, fl
     // plane point (u, v) with u in [-w/2, w/2], v in [-h, 0] (up is negative) -> R = Ry(yaw) * Rx(pitch)
     const float c0x = ca, c0y = 0, c0z = -sa;
     const float c1x = sa * sb, c1y = cb, c1z = ca * sb;
-    const float D = kCam;
+    const float D = kCam * gfx::S;
     const float H[3][3] = {{D * c0x + px * c0z, D * c1x + px * c1z, px * D},
                            {D * c0y + py * c0z, D * c1y + py * c1z, py * D},
                            {c0z, c1z, D}};
@@ -111,8 +130,8 @@ inline void card3d(const gfx::Image& front, const gfx::Image* back, float px, fl
     const float I[3][3] = {{(e * k - f * hh) / det, (c * hh - b * k) / det, (b * f - c * e) / det},
                            {(f * g - d * k) / det, (a * k - c * g) / det, (c * d - a * f) / det},
                            {(d * hh - e * g) / det, (b * g - a * hh) / det, (a * e - b * d) / det}};
-    const int X0 = std::max(0, (int)bx0), X1 = std::min(gfx::W - 1, (int)bx1 + 1);
-    const int Y0 = std::max(0, (int)by0), Y1 = std::min(gfx::H - 1, (int)by1 + 1);
+    const int X0 = std::max(0, (int)bx0 - 1), X1 = std::min(gfx::PW - 1, (int)bx1 + 1);
+    const int Y0 = std::max(0, (int)by0 - 1), Y1 = std::min(gfx::PH - 1, (int)by1 + 1);
     // light: brighter when facing the camera; glare band moves with the turn
     const float facing = std::fabs(ca) * cb;
     const float shade = 0.72f + 0.28f * facing;
@@ -125,30 +144,23 @@ inline void card3d(const gfx::Image& front, const gfx::Image* back, float px, fl
         for (int x = X0; x <= X1; x++, U += I[0][0], V += I[1][0], Wd += I[2][0]) {
             if (Wd == 0) continue;
             const float u = U / Wd, v = V / Wd;
-            if (u < -w / 2 || u >= w / 2 || v < -h || v >= 0) continue;
+            // soft edge of the card (about one pixel): no stair steps when it is turned
+            const float edge = std::min(std::min(u + w / 2, w / 2 - u), std::min(v + h, -v));
+            if (edge <= -0.5f) continue;
+            const float edgeCov = std::min(1.0f, edge + 0.5f);
             float fu = (u + w / 2) / w;
             if (showBack) fu = 1 - fu;   // the back reads the right way round
             const float fv = (v + h) / h;
-            // bilinear, premultiplied (no dark edges)
-            const float sx = fu * im.w - 0.5f, sy = fv * im.h - 0.5f;
-            const int ix = std::clamp((int)std::floor(sx), 0, im.w - 1), iy = std::clamp((int)std::floor(sy), 0, im.h - 1);
-            const int ix1 = std::min(ix + 1, im.w - 1), iy1 = std::min(iy + 1, im.h - 1);
-            const float tx = std::clamp(sx - ix, 0.0f, 1.0f), ty = std::clamp(sy - iy, 0.0f, 1.0f);
-            const uint32_t p[4] = {im.px[iy * im.w + ix], im.px[iy * im.w + ix1], im.px[iy1 * im.w + ix], im.px[iy1 * im.w + ix1]};
-            const float wt[4] = {(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty};
-            float r = 0, gg = 0, bl = 0, al = 0;
-            for (int q = 0; q < 4; q++) {
-                const float pa = (p[q] >> 24) / 255.0f * wt[q];
-                r += (p[q] & 0xff) * pa, gg += ((p[q] >> 8) & 0xff) * pa, bl += ((p[q] >> 16) & 0xff) * pa, al += pa;
-            }
+            float r, gg, bl, al;
+            gfx::Renderer::sample(im, std::clamp(fu, 0.0f, 1.0f) * im.w, std::clamp(fv, 0.0f, 1.0f) * im.h, r, gg, bl, al);
+            al *= edgeCov;
             if (al < 0.01f) continue;
-            r /= al, gg /= al, bl /= al;
             // glare: a soft diagonal band
             const float gd = (fu - 0.5f) * 0.8f + (fv - 0.5f) * 0.6f - glarePos;
             const float gl = std::exp(-gd * gd * 18.0f) * 90.0f * facing;
             r = std::min(255.0f, r * shade + gl), gg = std::min(255.0f, gg * shade + gl), bl = std::min(255.0f, bl * shade + gl);
             const int A = (int)(al * 255);
-            uint32_t& dst = buf[y * gfx::W + x];
+            uint32_t& dst = buf[y * gfx::PW + x];
             const int dr = dst & 0xff, dg = (dst >> 8) & 0xff, db = (dst >> 16) & 0xff;
             dst = (uint32_t)((int)r * A / 255 + dr * (255 - A) / 255) | ((uint32_t)((int)gg * A / 255 + dg * (255 - A) / 255) << 8) |
                   ((uint32_t)((int)bl * A / 255 + db * (255 - A) / 255) << 16) | 0xff000000u;
@@ -166,18 +178,18 @@ inline const Owned* current() {
 
 /// Background: dark room, a spotlight from above, the series' colour in the air
 inline void makeRoom() {
-    g_bg.assign(gfx::W * gfx::H, 0);
+    g_bg.assign(gfx::PW * gfx::PH, 0);
     const float ar = ch(g_acc, 0), ag = ch(g_acc, 8), ab = ch(g_acc, 16);
-    for (int y = 0; y < gfx::H; y++)
-        for (int x = 0; x < gfx::W; x++) {
-            const float nx = (x - gfx::W / 2.0f) / (gfx::W / 2.0f), ny = (float)y / gfx::H;
+    for (int y = 0; y < gfx::PH; y++)
+        for (int x = 0; x < gfx::PW; x++) {
+            const float nx = (x - gfx::PW / 2.0f) / (gfx::PW / 2.0f), ny = (float)y / gfx::PH;
             const float vign = std::max(0.0f, 1 - (nx * nx * 0.55f + (ny - 0.55f) * (ny - 0.55f) * 1.4f));
             // cone: widens downwards
             const float cw = 0.12f + ny * 0.42f;
             const float cone = std::max(0.0f, 1 - std::fabs(nx) / cw) * (1 - ny * 0.35f);
             const float l = 10 + 22 * vign + 46 * cone * cone;
             const float t = 0.10f + 0.12f * vign;
-            g_bg[y * gfx::W + x] = rgba((u8)std::min(255.0f, l * (1 - t) + ar * t * vign * 0.6f), (u8)std::min(255.0f, l * (1 - t) + ag * t * vign * 0.6f),
+            g_bg[y * gfx::PW + x] = rgba((u8)std::min(255.0f, l * (1 - t) + ar * t * vign * 0.6f), (u8)std::min(255.0f, l * (1 - t) + ag * t * vign * 0.6f),
                                         (u8)std::min(255.0f, (l + 6) * (1 - t) + ab * t * vign * 0.6f));
         }
 }
@@ -211,12 +223,25 @@ inline void makeBack(const Owned& o) {
     row(L("Besitzer-Mii", "Owner Mii"), o.mii ? L("ja", "yes") : L("nein", "no"));
     row(L("Ordner", "Folder"), o.group.empty() ? L("Eigene", "Own") : o.group);
     g_r.textCentered("NX2 Amiibo", BW / 2, BH - 40, 14, cFaint);
-    g_back.w = BW, g_back.h = BH;
-    g_back.px.resize(BW * BH);
-    for (int y = 0; y < BH; y++)
-        for (int x = 0; x < BW; x++) {
-            const uint32_t p = g_r.buffer()[y * gfx::W + x];
-            g_back.px[y * BW + x] = p == kKey ? 0 : p;
+    const int PBW = (int)(BW * gfx::S), PBH = (int)(BH * gfx::S);
+    g_back.w = PBW, g_back.h = PBH;
+    g_back.px.resize(PBW * PBH);
+    for (int y = 0; y < PBH; y++)
+        for (int x = 0; x < PBW; x++) {
+            const uint32_t p = g_r.buffer()[y * gfx::PW + x];
+            g_back.px[y * PBW + x] = p == kKey ? 0 : p;
+        }
+    // the corners: coverage from the shape itself (the key colour would leave a fringe)
+    const float R = 26 * gfx::S;
+    for (int y = 0; y < PBH; y++)
+        for (int x = 0; x < PBW; x++) {
+            const float fx = x + 0.5f, fy = y + 0.5f;
+            const float dx = fx < R ? R - fx : (fx > PBW - R ? fx - (PBW - R) : 0);
+            const float dy = fy < R ? R - fy : (fy > PBH - R ? fy - (PBH - R) : 0);
+            if (dx <= 0 || dy <= 0) continue;
+            const float cov = std::clamp(R - std::sqrt(dx * dx + dy * dy) + 0.5f, 0.0f, 1.0f);
+            const uint32_t base = y < 92 * gfx::S ? mix(rgba(28, 30, 40), g_acc, 0.55f) : rgba(28, 30, 40);
+            g_back.px[y * PBW + x] = cov <= 0 ? 0 : ((base & 0xffffff) | ((uint32_t)(cov * 255) << 24));
         }
     g_r.buffer() = std::move(save);
 }
@@ -369,7 +394,9 @@ inline void draw() {
         glow(m.x + g_panX * 0.3f, m.y, m.r * 2.2f, m.r * 2.2f, mix(g_acc, rgba(255, 255, 255), 0.5f), (int)(m.a * fade * 160));
     }
     // the figure
-    const gfx::Image* im = g_pics.get(o->id, o->dir);
+    const gfx::Image* im = g_pics.full(o->id, o->dir);
+    if (!im) im = g_pics.get(o->id, o->dir);   // not on the SD yet: queues the download
+    im = sharpPicture(o->id, im);
     const float fh = 400 * z;
     if (im && im->ok()) {
         const float fw = fh * im->w / im->h;

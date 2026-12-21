@@ -31,14 +31,20 @@ namespace app {
 
 using gfx::rgba;
 
-/// Language: German when the console is set to German, else English
+/// Language: German when the console is set to German, else English; settings can force one
 inline bool g_de = true;
+inline bool g_consoleDe = true;
+inline int g_langSetting = 0;   // 0 console, 1 Deutsch, 2 English
+inline const char* L(const char* de, const char* en) { return g_de ? de : en; }
+inline void applyLanguage() { g_de = g_langSetting == 1 ? true : g_langSetting == 2 ? false : g_consoleDe; }
 inline void initLanguage() {
-    if (R_FAILED(setInitialize())) return;
-    u64 code = 0;
-    SetLanguage lang;
-    if (R_SUCCEEDED(setGetSystemLanguage(&code)) && R_SUCCEEDED(setMakeLanguage(code, &lang))) g_de = lang == SetLanguage_DE;
-    setExit();
+    if (R_SUCCEEDED(setInitialize())) {
+        u64 code = 0;
+        SetLanguage lang;
+        if (R_SUCCEEDED(setGetSystemLanguage(&code)) && R_SUCCEEDED(setMakeLanguage(code, &lang))) g_consoleDe = lang == SetLanguage_DE;
+        setExit();
+    }
+    applyLanguage();
 }
 
 // ---------------------------------------------------------------- look
@@ -194,7 +200,7 @@ inline u8 seriesOf(u64 id) { return (id >> 8) & 0xff; }
 inline const char* seriesName(u8 id) {
     for (const AmiiboSeries& x : kAmiiboSeries)
         if (x.id == id) return x.name;
-    return "Unbekannte Serie";
+    return L("Unbekannte Serie", "Unknown series");
 }
 
 inline const char* dbName(u64 id) {
@@ -492,11 +498,11 @@ private:
         int w, h, ch;
         unsigned char* px = stbi_load_from_memory(data.data(), (int)data.size(), &w, &h, &ch, 4);
         if (!px) return false;
-        // kept at most 256 high: small files, quick to load
+        // kept as they come (AmiiboAPI's are ~300-400 high), at most 720 high
         int ow = w, oh = h;
-        if (h > 256) {
-            oh = 256;
-            ow = std::max(1, w * 256 / h);
+        if (h > 720) {
+            oh = 720;
+            ow = std::max(1, w * 720 / h);
         }
         std::vector<unsigned char> out(ow * oh * 4);
         if (ow != w || oh != h) stbir_resize_uint8(px, w, h, 0, out.data(), ow, oh, 0, 4);
@@ -570,7 +576,37 @@ public:
         return im;
     }
 
+    /// The full-size picture (the showcase); one kept
+    const gfx::Image* full(u64 id, const std::string& folder = "") {
+        const std::string key = folder + "|" + idString(id);
+        if (key == m_fullKey && m_full.ok()) return &m_full;
+        std::string p = folder.empty() ? "" : folder + "/amiibo.png";
+        if (p.empty() || !exists(p)) p = id ? std::string(kImgDir) + "/" + idString(id) + ".png" : "";
+        if (p.empty()) return nullptr;
+        if (p == m_fullPath && m_full.ok()) return &m_full;
+        int w, h, ch;
+        unsigned char* px = stbi_load(p.c_str(), &w, &h, &ch, 4);
+        if (!px) return nullptr;
+        m_full.w = w, m_full.h = h;
+        m_full.px.resize(w * h);
+        std::memcpy(m_full.px.data(), px, (size_t)w * h * 4);
+        stbi_image_free(px);
+        m_fullPath = p;
+        m_fullKey = key;
+        return &m_full;
+    }
+
+    /// Forget everything loaded (pictures were deleted)
+    void reset() {
+        m_cache.clear();
+        m_missing.clear();
+        m_full = gfx::Image{};
+        m_fullKey.clear();
+    }
+
 private:
+    gfx::Image m_full;
+    std::string m_fullPath, m_fullKey;
     const gfx::Image* load(const std::string& p, bool remember) {
         auto it = m_cache.find(p);
         if (it != m_cache.end()) return it->second.ok() ? &it->second : nullptr;
@@ -584,7 +620,7 @@ private:
             return nullptr;
         }
         gfx::Image& im = m_cache[p];
-        im = shrink(px, w, h, 132);
+        im = shrink(px, w, h, 224);   // cards and panels: up to ~150 layout units = 224 pixels
         stbi_image_free(px);
         return &im;
     }
@@ -600,18 +636,19 @@ inline std::vector<uint32_t> g_background;
 inline gfx::Image g_logo;
 
 inline void makeBackground() {
-    g_background.assign(gfx::W * gfx::H, 0);
-    for (int y = 0; y < gfx::H; y++) {
-        const uint32_t row = mix(cBg0, cBg1, (float)y / gfx::H);
-        for (int x = 0; x < gfx::W; x++) g_background[y * gfx::W + x] = row;
+    g_background.assign(gfx::PW * gfx::PH, 0);
+    for (int y = 0; y < gfx::PH; y++) {
+        const uint32_t row = mix(cBg0, cBg1, (float)y / gfx::PH);
+        for (int x = 0; x < gfx::PW; x++) g_background[y * gfx::PW + x] = row;
     }
-    // soft coloured glows in the corners, as the logo's colours
-    auto glow = [&](int cx, int cy, int r, uint32_t c, float strength) {
-        for (int y = std::max(0, cy - r); y < std::min(gfx::H, cy + r); y++)
-            for (int x = std::max(0, cx - r); x < std::min(gfx::W, cx + r); x++) {
+    // soft coloured glows in the corners, as the logo's colours (layout units, drawn in pixels)
+    auto glow = [&](int lcx, int lcy, int lr, uint32_t c, float strength) {
+        const int cx = (int)(lcx * gfx::S), cy = (int)(lcy * gfx::S), r = (int)(lr * gfx::S);
+        for (int y = std::max(0, cy - r); y < std::min(gfx::PH, cy + r); y++)
+            for (int x = std::max(0, cx - r); x < std::min(gfx::PW, cx + r); x++) {
                 const float d = std::sqrt((float)((x - cx) * (x - cx) + (y - cy) * (y - cy))) / r;
                 if (d >= 1) continue;
-                uint32_t& p = g_background[y * gfx::W + x];
+                uint32_t& p = g_background[y * gfx::PW + x];
                 p = mix(p, c, (1 - d) * (1 - d) * strength);
             }
     };
@@ -624,7 +661,14 @@ inline void makeBackground() {
     std::memcpy(g_logo.px.data(), kLogo, sizeof(kLogo));
 }
 
-inline const char* kTabNames[] = {"Sammlung", "Generator", "Scannen", "Spiele"};
+inline const char* tabName(int i) {
+    switch (i) {
+        case 0: return L("Sammlung", "Collection");
+        case 1: return L("Generator", "Generator");
+        case 2: return L("Scannen", "Scan");
+        default: return L("Spiele", "Games");
+    }
+}
 
 inline int badge(const std::string& t, int x, int y, uint32_t c, int px);
 inline void drawHeader(const std::string& right) {
@@ -633,7 +677,7 @@ inline void drawHeader(const std::string& right) {
     g_r.image(g_logo, 28, 20, 56, 56);
     const int tw = g_r.text("NX2 Amiibo", 104, 18, 32, cText);
     badge("by Pyro1992  v" APP_VERSION, 104 + tw + 14, 26, rgba(200, 40, 50), 13);
-    g_r.text("Sammeln, erzeugen, scannen und in Spielen nutzen", 105, 56, 16, cDim);
+    g_r.text(L("Sammeln, erzeugen, scannen und in Spielen nutzen", "Collect, create, scan and use them in games"), 105, 56, 16, cDim);
     if (!right.empty()) g_r.text(right, gfx::W - 28 - g_r.textWidth(right, 18), 34, 18, cDim);
     // tabs
     int x = 24;
@@ -641,7 +685,7 @@ inline void drawHeader(const std::string& right) {
     g_r.text(kL, x, y + 9, 22, cFaint);
     x += 34;
     for (int i = 0; i < 4; i++) {
-        const int w = g_r.textWidth(kTabNames[i], 20) + 44;
+        const int w = g_r.textWidth(tabName(i), 20) + 44;
         const bool on = g_tab == i;
         if (on) {
             g_r.rect(x, y, w, 40, alpha(cTabColour[i], 255), 20);
@@ -649,7 +693,7 @@ inline void drawHeader(const std::string& right) {
             g_r.rect(x, y, w, 40, rgba(34, 38, 54), 20);
             g_r.circle(x + 16, y + 20, 4, cTabColour[i]);
         }
-        g_r.textCentered(kTabNames[i], x + w / 2 + (on ? 0 : 6), y + 9, 20, on ? rgba(255, 255, 255) : cDim);
+        g_r.textCentered(tabName(i), x + w / 2 + (on ? 0 : 6), y + 9, 20, on ? rgba(255, 255, 255) : cDim);
         x += w + 10;
     }
     g_r.text(kR, x + 4, y + 9, 22, cFaint);
@@ -666,7 +710,7 @@ inline void drawFooter(const std::string& hints) {
     g_r.rect(0, kFooterY, gfx::W, gfx::H - kFooterY, alpha(rgba(14, 15, 22), 235));
     g_r.rect(0, kFooterY, gfx::W, 1, rgba(44, 48, 66));
     g_r.text(hints, 28, kFooterY + 14, 19, cText, gfx::W - 260);
-    const std::string exit = std::string(kPlus) + " Beenden";
+    const std::string exit = std::string(kPlus) + L(" Einstellungen", " Settings");
     g_r.text(exit, gfx::W - 28 - g_r.textWidth(exit, 19), kFooterY + 14, 19, cDim);
     if (!g_toast.empty() && nowMs() < g_toastUntil) {
         const int w = g_r.textWidth(g_toast, 20) + 48;
@@ -747,7 +791,7 @@ int choose(const std::string& title, const std::vector<std::string>& lines, cons
             g_r.textCentered(opts[i], gfx::W / 2, ty + 11, 20, cText, w - 120);
             ty += 58;
         }
-        g_r.textCentered(std::string(kA) + " Wählen    " + kB + " Abbrechen", gfx::W / 2, y + h - 32, 16, cDim);
+        g_r.textCentered(std::string(kA) + L(" Wählen    ", " Select    ") + kB + L(" Abbrechen", " Cancel"), gfx::W / 2, y + h - 32, 16, cDim);
         g_r.present();
         svcSleepThread(16'000'000);
     }

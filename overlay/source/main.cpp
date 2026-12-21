@@ -33,6 +33,30 @@
 
 namespace {
 
+// Language: the app's setting (sdmc:/config/nx2-amiibo/settings.ini language=0 console / 1 de / 2 en),
+// else the console's: German when it is German, else English.
+bool g_de = true;
+const char* L(const char* de, const char* en) { return g_de ? de : en; }
+void initLanguage() {
+    int setting = 0;
+    if (FILE* f = fopen("sdmc:/config/nx2-amiibo/settings.ini", "r")) {
+        char line[64];
+        while (fgets(line, sizeof(line), f))
+            if (!strncmp(line, "language=", 9)) setting = atoi(line + 9);
+        fclose(f);
+    }
+    if (setting == 1 || setting == 2) {
+        g_de = setting == 1;
+        return;
+    }
+    if (R_SUCCEEDED(setInitialize())) {
+        u64 code = 0;
+        SetLanguage lang;
+        if (R_SUCCEEDED(setGetSystemLanguage(&code)) && R_SUCCEEDED(setMakeLanguage(code, &lang))) g_de = lang == SetLanguage_DE;
+        setExit();
+    }
+}
+
 constexpr const char* kDir = "sdmc:/emuiibo/amiibo";
 std::string g_placedFolder;   // the full folder of the amiibo placed last (the block holds 47 bytes of it)
 
@@ -341,17 +365,17 @@ bool setKeep(bool on) {
 
 std::string statusText(Conn c, const Nx2AmiiboBlock* b) {
     switch (c) {
-        case Conn::NoGame: return "Kein Spiel offen";
-        case Conn::NoAccess: return "Kein Zugriff (attach = 1?)";
-        case Conn::NoModule: return "Spiel ohne Amiibo-Modul";
+        case Conn::NoGame: return L("Kein Spiel offen", "No game open");
+        case Conn::NoAccess: return L("Kein Zugriff (attach = 1?)", "No access (attach = 1?)");
+        case Conn::NoModule: return L("Spiel ohne Amiibo-Modul", "Game without the amiibo module");
         default: break;
     }
-    if (!(b->status & NX2AMIIBO_HOOKED)) return "Modul da, nfp nicht gefunden";
-    if (b->status & NX2AMIIBO_MOUNTED) return "Spiel liest Amiibo...";
+    if (!(b->status & NX2AMIIBO_HOOKED)) return L("Modul da, nfp nicht gefunden", "Module there, nfp not found");
+    if (b->status & NX2AMIIBO_MOUNTED) return L("Spiel liest Amiibo...", "Game is reading the amiibo...");
     if (b->status & NX2AMIIBO_TAG_ON)
-        return (b->status & NX2AMIIBO_DETECTING) ? "Amiibo liegt auf" : "Liegt bereit (Spiel sucht noch nicht)";
-    if (b->status & NX2AMIIBO_DETECTING) return "Spiel wartet auf Amiibo";
-    return "Bereit";
+        return (b->status & NX2AMIIBO_DETECTING) ? L("Amiibo liegt auf", "Amiibo is placed") : L("Liegt bereit (Spiel sucht noch nicht)", "Ready (game is not looking yet)");
+    if (b->status & NX2AMIIBO_DETECTING) return L("Spiel wartet auf Amiibo", "Game is waiting for an amiibo");
+    return L("Bereit", "Ready");
 }
 
 void notify(const std::string& text) {
@@ -414,7 +438,7 @@ bool hasJson(const std::string& dir) {
 /// Only directory names are read here, no amiibo.json: fast with hundreds of amiibo.
 std::vector<Folder> listFolders() {
     std::vector<Folder> v;
-    Folder own{"", "Eigene (eingescannt)", 0};
+    Folder own{"", L("Eigene (eingescannt)", "Own (scanned)"), 0};
     if (DIR* d = opendir(kDir)) {
         while (dirent* e = readdir(d)) {
             if (e->d_name[0] == '.') continue;
@@ -463,9 +487,9 @@ void placeAndTell(const Amiibo& a) {
         g_placedFolder = a.folder;
         g_last = a;
         g_haveLast = true;
-        notify(a.name + " aufgelegt");
+        notify(a.name + L(" aufgelegt", " placed"));
     } else {
-        notify("Kein Spiel mit Amiibo-Modul");
+        notify(L("Kein Spiel mit Amiibo-Modul", "No game with the amiibo module"));
     }
 }
 
@@ -562,7 +586,7 @@ public:
         auto* frame = new OverlayShot::Frame(m_label, "NX2 Amiibo");
         auto* list = new tsl::elm::List();
         const std::vector<Amiibo> all = listIn(m_rel);
-        list->addItem(new tsl::elm::CategoryHeader(std::to_string(all.size()) + " amiibo  \uE0E0 auflegen  \uE0E1 zurück"));
+        list->addItem(new tsl::elm::CategoryHeader(std::to_string(all.size()) + L(" amiibo  \uE0E0 auflegen  \uE0E1 zurück", " amiibo  \uE0E0 place  \uE0E1 back")));
         for (const auto& a : all) {
             auto* item = new AmiiboItem(a);
             item->setClickListener([a](u64 keys) {
@@ -572,7 +596,7 @@ public:
             });
             list->addItem(item);
         }
-        if (all.empty()) list->addItem(new tsl::elm::ListItem("Leer", "", true));
+        if (all.empty()) list->addItem(new tsl::elm::ListItem(L("Leer", "Empty"), "", true));
         frame->setContent(list);
         return frame;
     }
@@ -593,40 +617,40 @@ public:
         auto* frame = new OverlayShot::Frame("NX2 Amiibo", "by Pyro1992  v" APP_VERSION);
         auto* list = new tsl::elm::List();
 
-        list->addItem(new tsl::elm::CategoryHeader("Spiel"));
-        m_status = new tsl::elm::ListItem("Status", "...");
+        list->addItem(new tsl::elm::CategoryHeader(L("Spiel", "Game")));
+        m_status = new tsl::elm::ListItem(L("Status", "Status"), "...");
         list->addItem(m_status);
-        m_info = new tsl::elm::ListItem("Gelesen", "-");
+        m_info = new tsl::elm::ListItem(L("Gelesen", "Read"), "-");
         list->addItem(m_info);
 
-        m_last = new tsl::elm::ListItem("Nochmal auflegen", g_haveLast ? g_last.name : "-");
+        m_last = new tsl::elm::ListItem(L("Nochmal auflegen", "Place again"), g_haveLast ? g_last.name : "-");
         m_last->setClickListener([this](u64 keys) {
             if (!(keys & KEY_A)) return false;
             if (g_haveLast) placeAndTell(g_last);
-            else notify("Noch keins aufgelegt");
+            else notify(L("Noch keins aufgelegt", "None placed yet"));
             m_next = 0;
             return true;
         });
         list->addItem(m_last);
 
-        auto* remove = new tsl::elm::ListItem("Amiibo entfernen");
+        auto* remove = new tsl::elm::ListItem(L("Amiibo entfernen", "Remove amiibo"));
         remove->setClickListener([this](u64 keys) {
             if (!(keys & KEY_A)) return false;
-            notify(removeTag() ? "Amiibo entfernt" : "Kein Spiel mit Amiibo-Modul");
+            notify(removeTag() ? L("Amiibo entfernt", "Amiibo removed") : L("Kein Spiel mit Amiibo-Modul", "No game with the amiibo module"));
             m_next = 0;
             return true;
         });
         list->addItem(remove);
 
-        auto* keep = new tsl::elm::ToggleListItem("Liegen lassen", false, "an", "aus");
+        auto* keep = new tsl::elm::ToggleListItem(L("Liegen lassen", "Leave it placed"), false, L("an", "on"), L("aus", "off"));
         keep->setStateChangedListener([](bool on) {
-            if (!setKeep(on)) notify("Kein Spiel mit Amiibo-Modul");
+            if (!setKeep(on)) notify(L("Kein Spiel mit Amiibo-Modul", "No game with the amiibo module"));
         });
         list->addItem(keep);
 
         const std::vector<Folder> folders = listFolders();
-        list->addItem(new tsl::elm::CategoryHeader("Ordner  \uE0E0 öffnen"));
-        if (folders.empty()) list->addItem(new tsl::elm::ListItem("Keine in sdmc:/emuiibo/amiibo", "", true));
+        list->addItem(new tsl::elm::CategoryHeader(L("Ordner  \uE0E0 öffnen", "Folders  \uE0E0 open")));
+        if (folders.empty()) list->addItem(new tsl::elm::ListItem(L("Keine in sdmc:/emuiibo/amiibo", "None in sdmc:/emuiibo/amiibo"), "", true));
         for (const auto& f : folders) {
             auto* item = new tsl::elm::ListItem(f.label, std::to_string(f.count));
             item->setClickListener([f](u64 keys) {
@@ -647,7 +671,7 @@ public:
         const Conn c = connect();
         Nx2AmiiboBlock b{};
         if (c == Conn::Ok && !readBlock(b)) {
-            m_status->setValue("Spiel ohne Amiibo-Modul");
+            m_status->setValue(L("Spiel ohne Amiibo-Modul", "Game without the amiibo module"));
             return;
         }
         m_status->setValue(statusText(c, &b));
@@ -659,12 +683,12 @@ public:
             if (saveArea(b, tid)) {
                 const u32 seq = b.area_dirty_seq;
                 writeField(offsetof(Nx2AmiiboBlock, area_saved_seq), &seq, sizeof(seq));
-                notify(std::string("Spieldaten gespeichert: ") + b.name);
+                notify(std::string(L("Spieldaten gespeichert: ", "Game data saved: ")) + b.name);
             }
         }
         if (c == Conn::Ok) {
             char t[64];
-            std::snprintf(t, sizeof(t), "%u mal", b.served);
+            std::snprintf(t, sizeof(t), g_de ? "%u mal" : "%u times", b.served);
             m_info->setValue(t);
         } else {
             m_info->setValue("-");
@@ -676,6 +700,7 @@ class AmiiboOverlay : public tsl::Overlay {
 public:
     void initServices() override {
         OverlayShot::g_name = "nx2-amiibo";
+        initLanguage();
         pmdmntInitialize();
     }
     void onHide() override { dropGame(); }

@@ -34,11 +34,11 @@ inline int countIn(int series) {
 }
 
 inline void draw() {
-    drawHeader(std::to_string(kDbCount) + " amiibo in der Datenbank");
+    drawHeader(std::to_string(kDbCount) + L(" amiibo in der Datenbank", " amiibo in the database"));
     const uint32_t acc = cTabColour[1];
-    const std::string filter = g_series < 0 ? "Alle Serien" : kAmiiboSeries[g_series].name;
+    const std::string filter = g_series < 0 ? L("Alle Serien", "All series") : kAmiiboSeries[g_series].name;
     g_r.text(std::string(kZL) + "  " + filter + "  " + kZR, kGridX, kContentY - 4, 18, cDim);
-    if (g_hideOwned) badge("ohne vorhandene", kGridX + g_r.textWidth(std::string(kZL) + "  " + filter + "  " + kZR, 18) + 14, kContentY - 6, cFaint, 13);
+    if (g_hideOwned) badge(L("ohne vorhandene", "without owned"), kGridX + g_r.textWidth(std::string(kZL) + "  " + filter + "  " + kZR, 18) + 14, kContentY - 6, cFaint, 13);
     const int gy = kContentY + 28;
     for (int r = 0; r < kRows; r++)
         for (int c = 0; c < kCols; c++) {
@@ -48,9 +48,9 @@ inline void draw() {
             const int x = kGridX + c * (kCardW + kGap), y = gy + r * (kCardH + 12);
             const bool have = g_ownedIds.count(a.id) > 0;
             card(x, y, kCardW, kCardH - 8, vi == g_cur, g_picked.count(g_view[vi]) > 0, g_pics.get(a.id), a.name,
-                 seriesName(seriesOf(a.id)), acc, have ? "vorhanden" : "", cFaint);
+                 seriesName(seriesOf(a.id)), acc, have ? L("vorhanden", "owned") : "", cFaint);
         }
-    if (g_view.empty()) g_r.textCentered("Hier ist alles schon vorhanden", (kGridX + kPanelX) / 2, kContentY + 160, 22, cDim);
+    if (g_view.empty()) g_r.textCentered(L("Hier ist alles schon vorhanden", "You already have all of these"), (kGridX + kPanelX) / 2, kContentY + 160, 22, cDim);
     scrollbar(kPanelX - 16, gy, kRows * (kCardH + 12) - 12, g_first, kRows, ((int)g_view.size() + kCols - 1) / kCols);
 
     const int px = kPanelX, pw = gfx::W - kPanelX - 24, py = kContentY - 6, ph = kContentH + 6;
@@ -61,29 +61,29 @@ inline void draw() {
         if (const gfx::Image* im = g_pics.get(a.id)) g_r.image(*im, px + pw / 2 - 72, py + 32, 144, 144);
         g_r.textCentered(a.name, px + pw / 2, py + 204, 22, cText, pw - 30);
         g_r.textCentered(seriesName(seriesOf(a.id)), px + pw / 2, py + 234, 16, cDim, pw - 30);
-        if (g_ownedIds.count(a.id)) badge("schon in der Sammlung", px + (pw - g_r.textWidth("schon in der Sammlung", 13) - 18) / 2, py + 262, cFaint, 13);
+        if (g_ownedIds.count(a.id)) badge(L("schon in der Sammlung", "already in the collection"), px + (pw - g_r.textWidth(L("schon in der Sammlung", "already in the collection"), 13) - 18) / 2, py + 262, cFaint, 13);
     }
     // the pick count
     const int by = py + ph - 150;
     g_r.rect(px + 16, by, pw - 32, 132, cCard, 16);
     g_r.textCentered(std::to_string(g_picked.size()), px + pw / 2, by + 12, 44, g_picked.empty() ? cFaint : acc);
-    g_r.textCentered(g_picked.size() == 1 ? "amiibo ausgewählt" : "amiibo ausgewählt", px + pw / 2, by + 66, 16, cDim);
-    g_r.textCentered(std::string(kX) + " Erzeugen", px + pw / 2, by + 96, 18, g_picked.empty() ? cFaint : cText);
+    g_r.textCentered(g_picked.size() == 1 ? L("amiibo ausgewählt", "amiibo selected") : L("amiibo ausgewählt", "amiibo selected"), px + pw / 2, by + 66, 16, cDim);
+    g_r.textCentered(std::string(kX) + L(" Erzeugen", " Create"), px + pw / 2, by + 96, 18, g_picked.empty() ? cFaint : cText);
 
-    drawFooter(std::string(kA) + " Auswählen   " + kY + " Alle der Serie   " + kX + " Erzeugen   " + kZL + kZR + " Serie   " + kMinus +
-               (g_hideOwned ? " Vorhandene zeigen" : " Vorhandene ausblenden"));
+    drawFooter(std::string(kA) + L(" Auswählen   ", " Select   ") + kY + L(" Alle der Serie   ", " Whole series   ") + kX + L(" Erzeugen   ", " Create   ") + kZL + kZR + L(" Serie   ", " Series   ") + kMinus +
+               (g_hideOwned ? L(" Vorhandene zeigen", " Show owned") : L(" Vorhandene ausblenden", " Hide owned")));
 }
 
 inline void generate() {
     if (g_picked.empty()) {
-        toast("Erst mit " + std::string(kA) + " amiibo auswählen");
+        toast(L("Erst mit ", "First press ") + std::string(kA) + L(" amiibo auswählen", " to pick amiibo"));
         return;
     }
     int made = 0, failed = 0, i = 0;
     const int total = (int)g_picked.size();
     for (int idx : g_picked) {
         const AmiiboName& a = kAmiiboNames[idx];
-        progress("amiibo werden erzeugt", a.name, ++i, total);
+        progress(L("amiibo werden erzeugt", "Creating amiibo"), a.name, ++i, total);
         AmiiboFiles f;
         f.id = a.id;
         f.name = a.name;
@@ -101,7 +101,7 @@ inline void generate() {
     g_picked.clear();
     scanOwned();
     rebuild();
-    toast(std::to_string(made) + " erzeugt" + (failed ? ", " + std::to_string(failed) + " fehlgeschlagen" : ""));
+    toast(std::to_string(made) + L(" erzeugt", " created") + (failed ? ", " + std::to_string(failed) + L(" fehlgeschlagen", " failed") : ""));
 }
 
 inline void input(u64 down, u64 step) {

@@ -24,7 +24,7 @@ inline void systemBadge(const Game& g, int& x, int y) {
 void draw() {
     int on = 0;
     for (auto& g : g_games) on += g.st != St::Off;
-    drawHeader(std::to_string(g_games.size()) + " Spiele, Modul in " + std::to_string(on));
+    drawHeader(std::to_string(g_games.size()) + L(" Spiele, Modul in ", " games, module in ") + std::to_string(on));
     const uint32_t acc = cTabColour[3];
     for (int r = 0; r < kRows; r++) {
         const int vi = g_scroll + r;
@@ -39,15 +39,15 @@ void draw() {
         int sx = kListX + 96;
         systemBadge(g, sx, y + 50);
         if (g.amiibo >= 0) sx += badge("amiibo", sx, y + 50, rgba(30, 120, 200), 13) + 8;
-        if (!g.foreign.empty()) badge("anderes Modul", sx, y + 50, rgba(120, 90, 30), 13);
-        const char* st = g.st == St::On ? "An" : g.st == St::Update ? "Update" : "Aus";
+        if (!g.foreign.empty()) badge(L("anderes Modul", "other module"), sx, y + 50, rgba(120, 90, 30), 13);
+        const char* st = g.st == St::On ? L("An", "On") : g.st == St::Update ? "Update" : L("Aus", "Off");
         const uint32_t sc = g.st == St::On ? cGreen : g.st == St::Update ? cYellow : cGrey;
         const int w = g_r.textWidth(st, 18) + 34;
         g_r.rect(kListX + kListW - 18 - w, y + 26, w, 36, sc, 18);
         g_r.textCentered(st, kListX + kListW - 18 - w / 2, y + 33, 18, rgba(255, 255, 255));
     }
     if (g_view.empty())
-        g_r.textCentered(g_filter == 2 ? "Noch in keinem Spiel installiert" : g_filter == 0 ? "Keine amiibo-Spiele gefunden (" + std::string(kX) + ": alle zeigen)" : "Keine Spiele gefunden",
+        g_r.textCentered(g_filter == 2 ? L("Noch in keinem Spiel installiert", "Not installed in any game yet") : g_filter == 0 ? L("Keine amiibo-Spiele gefunden (", "No amiibo games found (") + std::string(kX) + L(": alle zeigen)", ": show all)") : L("Keine Spiele gefunden", "No games found"),
                          kListX + kListW / 2, kContentY + 160, 22, cDim);
     scrollbar(kListX + kListW + 10, kListY, kRows * (kRowH + 10) - 10, g_scroll, kRows, (int)g_view.size());
 
@@ -66,21 +66,21 @@ void draw() {
         char id[40];
         std::snprintf(id, sizeof(id), "%016lX", g.appId);
         row("System", isSwitch2(g.appId) ? "Switch 2" : "Switch 1");
-        row("Titel-ID", id);
-        row("amiibo", g.amiibo > 0 ? "ja, " + std::to_string(g.amiibo) + " Figuren" : g.amiibo == 0 ? "ja" : "nicht in der Liste");
-        row("Modul", g.ourSlot >= 0 ? "subsdk" + std::to_string(g.ourSlot) + (g.st == St::Update ? " (alt)" : "") : "-");
-        row("Variante", g.selfAttach ? "hängt sich selbst an" : "über kaiHEN attach");
+        row(L("Titel-ID", "Title ID"), id);
+        row("amiibo", g.amiibo > 0 ? L("ja, ", "yes, ") + std::to_string(g.amiibo) + L(" Figuren", " figures") : g.amiibo == 0 ? L("ja", "yes") : L("nicht in der Liste", "not in the list"));
+        row(L("Modul", "Module"), g.ourSlot >= 0 ? "subsdk" + std::to_string(g.ourSlot) + (g.st == St::Update ? L(" (alt)", " (old)") : "") : "-");
+        row(L("Variante", "Variant"), g.selfAttach ? L("hängt sich selbst an", "attaches itself") : L("über kaiHEN attach", "through kaiHEN attach"));
         std::string f;
         for (int sl : g.foreign) f += (f.empty() ? "subsdk" : ", subsdk") + std::to_string(sl);
-        row("Andere", f.empty() ? "-" : f);
-        if (!g.backup.empty()) row("Gesichert", g.backup);
+        row(L("Andere", "Others"), f.empty() ? "-" : f);
+        if (!g.backup.empty()) row(L("Gesichert", "Backup"), g.backup);
         ty += 6;
-        const std::string hint = std::string(kA) + (g.st == St::Off ? " Modul installieren" : g.st == St::Update ? " Modul aktualisieren" : " Modul entfernen");
+        const std::string hint = std::string(kA) + (g.st == St::Off ? L(" Modul installieren", " Install module") : g.st == St::Update ? L(" Modul aktualisieren", " Update module") : L(" Modul entfernen", " Remove module"));
         g_r.textCentered(hint, px + pw / 2, ty, 18, acc);
-        g_r.textCentered("Wirkt beim nächsten Spielstart", px + pw / 2, ty + 26, 14, cDim);
+        g_r.textCentered(L("Wirkt beim nächsten Spielstart", "Takes effect the next time the game starts"), px + pw / 2, ty + 26, 14, cDim);
     }
-    drawFooter(std::string(kA) + " An / Aus   " + kX + (g_filter == 0 ? " Zeigen: amiibo-Spiele   " : g_filter == 1 ? " Zeigen: alle   " : " Zeigen: aktive   ") + kY +
-               " Alle aktualisieren");
+    drawFooter(std::string(kA) + L(" An / Aus   ", " On / Off   ") + kX + (g_filter == 0 ? L(" Zeigen: amiibo-Spiele   ", " Show: amiibo games   ") : g_filter == 1 ? L(" Zeigen: alle   ", " Show: all   ") : L(" Zeigen: aktive   ", " Show: active   ")) + kY +
+               L(" Alle aktualisieren", " Update all"));
 }
 
 inline bool g_loaded = false, g_ns = false;
@@ -90,7 +90,7 @@ inline void ensureLoaded() {
     g_loaded = true;
     g_ns = R_SUCCEEDED(nsInitialize());
     if (g_ns) loadGames();
-    else toast("ns nicht erreichbar: keine Spieleliste");
+    else toast(L("ns nicht erreichbar: keine Spieleliste", "ns not reachable: no game list"));
     rebuildView();
 }
 

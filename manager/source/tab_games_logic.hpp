@@ -200,7 +200,7 @@ void loadGames() {
                 int w, h, ch;
                 unsigned char* px = stbi_load_from_memory(cd->icon, (int)std::min<u64>(size - sizeof(NacpStruct), kControlBytes - sizeof(NacpStruct)), &w, &h, &ch, 4);
                 if (px) {
-                    g.icon = shrink(px, w, h, 160);
+                    g.icon = shrink(px, w, h, 240);
                     stbi_image_free(px);
                 }
             }
@@ -211,7 +211,7 @@ void loadGames() {
             g.name = n;
         }
         scan(g);
-        progress("Spiele werden gelesen", g.name, (int)i + 1, (int)ids.size());
+        progress(L("Spiele werden gelesen", "Reading games"), g.name, (int)i + 1, (int)ids.size());
         g_games.push_back(std::move(g));
     }
     free(cd);
@@ -243,24 +243,24 @@ std::string install(Game& g, int slot, bool replaceForeign) {
         // subsdkN.bak, or subsdkN.bak2... when an older backup is there already
         std::string bak = modPath(g, slot) + ".bak";
         for (int i = 2; exists(bak); i++) bak = modPath(g, slot) + ".bak" + std::to_string(i);
-        if (rename(modPath(g, slot).c_str(), bak.c_str()) != 0) return "Sicherung fehlgeschlagen";
+        if (rename(modPath(g, slot).c_str(), bak.c_str()) != 0) return L("Sicherung fehlgeschlagen", "Backup failed");
         backup = bak.substr(bak.rfind('/') + 1);
     }
     size_t n;
     const u8* d = wanted(g, n);
-    if (!writeAll(modPath(g, slot), d, n)) return "Schreiben fehlgeschlagen (SD-Karte?)";
+    if (!writeAll(modPath(g, slot), d, n)) return L("Schreiben fehlgeschlagen (SD-Karte?)", "Writing failed (SD card?)");
     writeMarker(g, slot, backup);
     return "";
 }
 
 std::string uninstall(Game& g) {
-    if (g.ourSlot >= 0 && remove(modPath(g, g.ourSlot).c_str()) != 0) return "Löschen fehlgeschlagen";
+    if (g.ourSlot >= 0 && remove(modPath(g, g.ourSlot).c_str()) != 0) return L("Löschen fehlgeschlagen", "Delete failed");
     // the original back: the marker's backup, else a subsdkN.bak of our slot
     std::string bak = g.backup;
     if (bak.empty() && g.ourSlot >= 0 && exists(modPath(g, g.ourSlot) + ".bak")) bak = "subsdk" + std::to_string(g.ourSlot) + ".bak";
     if (!bak.empty()) {
         const std::string src = g.dir + "/exefs/" + bak, dst = g.dir + "/exefs/" + bak.substr(0, bak.find('.'));
-        if (exists(src) && !exists(dst) && rename(src.c_str(), dst.c_str()) != 0) return "Wiederherstellen fehlgeschlagen";
+        if (exists(src) && !exists(dst) && rename(src.c_str(), dst.c_str()) != 0) return L("Wiederherstellen fehlgeschlagen", "Restore failed");
     }
     remove((g.dir + "/" + kMarker).c_str());
     rmdir((g.dir + "/exefs").c_str());   // only if empty
@@ -280,13 +280,13 @@ void toggle(Game& g) {
         err = uninstall(g);
         const bool hadBak = !g.backup.empty();
         scan(g);
-        toast(err.empty() ? g.name + ": Modul entfernt" + (hadBak ? ", Original wiederhergestellt" : "") : err);
+        toast(err.empty() ? g.name + L(": Modul entfernt", ": module removed") + (hadBak ? L(", Original wiederhergestellt", ", original restored") : "") : err);
         return;
     }
     if (g.st == St::Update) {
         err = install(g, g.ourSlot, false);
         scan(g);
-        toast(err.empty() ? g.name + ": Modul aktualisiert" : err);
+        toast(err.empty() ? g.name + L(": Modul aktualisiert", ": module updated") : err);
         return;
     }
     int slot = kPreferredSlot;
@@ -303,11 +303,11 @@ void toggle(Game& g) {
         for (int s : g.foreign) list += (list.empty() ? "subsdk" : ", subsdk") + std::to_string(s);
         const std::string ss = list.substr(list.rfind("subsdk"));
         const int target = std::stoi(ss.substr(6));
-        std::vector<std::string> opts{"Ersetzen, Original als " + ss + ".bak sichern"};
-        if (free >= 0) opts.push_back("Daneben installieren (beide laufen)");
-        const int c = choose("Hier liegt schon ein Modul",
-                             {g.name, "Vorhanden: " + list + " (z. B. SeedSwap oder ein anderer Mod)",
-                              "Beim Ausschalten kommt das Original automatisch zurück."},
+        std::vector<std::string> opts{L("Ersetzen, Original als ", "Replace, keep the original as ") + ss + ".bak sichern"};
+        if (free >= 0) opts.push_back(L("Daneben installieren (beide laufen)", "Install beside it (both run)"));
+        const int c = choose(L("Hier liegt schon ein Modul", "There is a module here already"),
+                             {g.name, L("Vorhanden: ", "Present: ") + list + L(" (z. B. SeedSwap oder ein anderer Mod)", " (e.g. SeedSwap or another mod)"),
+                              L("Beim Ausschalten kommt das Original automatisch zurück.", "Switching it off brings the original back automatically.")},
                              opts, [] { draw(); });
         if (c < 0) return;
         if (c == 0) {
@@ -319,7 +319,7 @@ void toggle(Game& g) {
     }
     err = install(g, slot, replace);
     scan(g);
-    toast(err.empty() ? g.name + ": Modul installiert" + (replace ? ", Original gesichert (.bak)" : "") : err);
+    toast(err.empty() ? g.name + L(": Modul installiert", ": module installed") + (replace ? ", Original gesichert (.bak)" : "") : err);
 }
 
 void updateAll() {
@@ -330,8 +330,8 @@ void updateAll() {
             else failed++;
             scan(g);
         }
-    toast(n || failed ? std::to_string(n) + " aktualisiert" + (failed ? ", " + std::to_string(failed) + " fehlgeschlagen" : "")
-                          : "Alles aktuell");
+    toast(n || failed ? std::to_string(n) + L(" aktualisiert", " updated") + (failed ? ", " + std::to_string(failed) + L(" fehlgeschlagen", " failed") : "")
+                          : L("Alles aktuell", "Everything up to date"));
 }
 
 

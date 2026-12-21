@@ -25,19 +25,19 @@ inline void rebuild() {
     g_first = std::min(g_first, g_cur / kCols);
 }
 
-inline std::string groupLabel(const std::string& g) { return g.empty() ? "Eigene" : g; }
+inline std::string groupLabel(const std::string& g) { return g.empty() ? L("Eigene", "Own") : g; }
 
 inline void draw() {
-    const std::string count = std::to_string(g_owned.size()) + " amiibo auf der SD-Karte";
+    const std::string count = std::to_string(g_owned.size()) + L(" amiibo auf der SD-Karte", " amiibo on the SD card");
     drawHeader(count);
     const uint32_t acc = cTabColour[0];
     // filter line
-    const std::string filter = g_group < 0 ? "Alle Serien" : groupLabel(g_groups[g_group]);
+    const std::string filter = g_group < 0 ? L("Alle Serien", "All series") : groupLabel(g_groups[g_group]);
     g_r.text(std::string(kZL) + "  " + filter + "  " + kZR, kGridX, kContentY - 4, 18, cDim);
     if (g_view.empty()) {
         g_r.rect(kGridX, kContentY + 30, kPanelX - kGridX - 26, 300, alpha(cPanel, 200), 20);
-        g_r.textCentered("Noch keine amiibo", (kGridX + kPanelX - 26) / 2, kContentY + 120, 28, cText);
-        g_r.textCentered("Im Reiter Generator erzeugen oder im Reiter Scannen einlesen", (kGridX + kPanelX - 26) / 2, kContentY + 170, 18, cDim);
+        g_r.textCentered(L("Noch keine amiibo", "No amiibo yet"), (kGridX + kPanelX - 26) / 2, kContentY + 120, 28, cText);
+        g_r.textCentered(L("Im Reiter Generator erzeugen oder im Reiter Scannen einlesen", "Create some in Generator or scan them in Scan"), (kGridX + kPanelX - 26) / 2, kContentY + 170, 18, cDim);
     }
     const int gy = kContentY + 28;
     for (int r = 0; r < kRows; r++)
@@ -46,11 +46,11 @@ inline void draw() {
             if (vi >= (int)g_view.size()) break;
             const Owned& o = g_owned[g_view[vi]];
             const int x = kGridX + c * (kCardW + kGap), y = gy + r * (kCardH + 12);
-            const std::string sub = o.group.empty() ? "Eigene" : o.group;
+            const std::string sub = o.group.empty() ? L("Eigene", "Own") : o.group;
             std::string tag;
             uint32_t tc = 0;
             if (o.area) {
-                tag = "Spielstand";
+                tag = L("Spielstand", "Save data");
                 tc = cGreen;
             }
             card(x, y, kCardW, kCardH - 8, vi == g_cur, false, g_pics.get(o.id, o.dir), o.name, sub, acc, tag, tc);
@@ -66,23 +66,23 @@ inline void draw() {
         if (const gfx::Image* im = g_pics.get(o.id, o.dir)) g_r.image(*im, px + pw / 2 - 72, py + 32, 144, 144);
         g_r.textCentered(o.name, px + pw / 2, py + 204, 22, cText, pw - 30);
         const char* fig = dbName(o.id);
-        g_r.textCentered(fig ? fig : "Unbekannte Figur", px + pw / 2, py + 234, 16, cDim, pw - 30);
+        g_r.textCentered(fig ? fig : L("Unbekannte Figur", "Unknown figure"), px + pw / 2, py + 234, 16, cDim, pw - 30);
         int ty = py + 274;
         auto row = [&](const char* k, const std::string& v) {
             g_r.text(k, px + 20, ty, 16, cDim);
             g_r.text(v, px + 128, ty, 16, cText, pw - 145);
             ty += 27;
         };
-        row("Serie", seriesName(seriesOf(o.id)));
-        row("Ordner", groupLabel(o.group));
+        row(L("Serie", "Series"), seriesName(seriesOf(o.id)));
+        row(L("Ordner", "Folder"), groupLabel(o.group));
         row("UID", o.uid.empty() ? "-" : o.uid);
-        row("Spielstand", o.area ? "vorhanden" : "keiner");
-        row("Besitzer-Mii", o.mii ? "ja" : "nein");
+        row(L("Spielstand", "Save data"), o.area ? L("vorhanden", "owned") : L("keiner", "none"));
+        row(L("Besitzer-Mii", "Owner Mii"), o.mii ? L("ja", "yes") : L("nein", "no"));
         ty += 8;
-        g_r.textCentered(std::string(kY) + " Löschen", px + pw / 2, ty, 18, cRed);
+        g_r.textCentered(std::string(kY) + L(" Löschen", " Delete"), px + pw / 2, ty, 18, cRed);
     }
-    std::string hints = std::string(kA) + " Vitrine   " + kZL + kZR + " Serie   " + kY + " Löschen   " + kX + " Bilder laden   " + kMinus + " Neu einlesen";
-    if (g_dl.pending()) hints += "   (" + std::to_string(g_dl.pending()) + " Bilder werden geladen)";
+    std::string hints = std::string(kA) + L(" Vitrine   ", " Showcase   ") + kZL + kZR + L(" Serie   ", " Series   ") + kY + L(" Löschen   ", " Delete   ") + kX + L(" Bilder laden   ", " Load pictures   ") + kMinus + L(" Neu einlesen", " Rescan");
+    if (g_dl.pending()) hints += "   (" + std::to_string(g_dl.pending()) + L(" Bilder werden geladen)", " pictures loading)");
     drawFooter(hints);
 }
 
@@ -98,11 +98,11 @@ inline void input(u64 down, u64 step) {
     if (down & HidNpadButton_Minus) {
         scanOwned();
         rebuild();
-        toast(std::to_string(g_owned.size()) + " amiibo gefunden");
+        toast(std::to_string(g_owned.size()) + L(" amiibo gefunden", " amiibo found"));
     }
     if (down & HidNpadButton_X) {
         if (!g_dl.online()) {
-            toast("Kein Internet: Bilder können nicht geladen werden");
+            toast(L("Kein Internet: Bilder können nicht geladen werden", "No internet: pictures cannot be loaded"));
         } else {
             int n = 0;
             for (const Owned& o : g_owned)
@@ -110,22 +110,22 @@ inline void input(u64 down, u64 step) {
                     g_dl.want(o.id);
                     n++;
                 }
-            toast(n ? std::to_string(n) + " Bilder werden geladen" : "Alle Bilder sind schon da");
+            toast(n ? std::to_string(n) + L(" Bilder werden geladen", " pictures loading") : L("Alle Bilder sind schon da", "All pictures are already there"));
         }
     }
     if ((down & HidNpadButton_Y) && !g_view.empty()) {
         const Owned o = g_owned[g_view[g_cur]];
-        const int c = choose("amiibo löschen?", {o.name, "Der Ordner wird mit Spielstand und Mii von der SD-Karte gelöscht."},
-                             {"Löschen", "Behalten"}, [] { draw(); });
+        const int c = choose(L("amiibo löschen?", "Delete amiibo?"), {o.name, L("Der Ordner wird mit Spielstand und Mii von der SD-Karte gelöscht.", "The folder is deleted from the SD card with its save data and Mii.")},
+                             {L("Löschen", "Delete"), L("Behalten", "Keep")}, [] { draw(); });
         if (c == 0) {
             if (removeTree(o.dir)) {
                 // an empty series folder goes too
                 if (!o.group.empty()) rmdir((std::string(kAmiiboDir) + "/" + o.group).c_str());
                 scanOwned();
                 rebuild();
-                toast(o.name + " gelöscht");
+                toast(o.name + L(" gelöscht", " deleted"));
             } else {
-                toast("Löschen fehlgeschlagen");
+                toast(L("Löschen fehlgeschlagen", "Delete failed"));
             }
         }
     }

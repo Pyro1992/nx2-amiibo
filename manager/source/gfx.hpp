@@ -1,5 +1,7 @@
-// Small software renderer for the GUI: a 1280x720 RGBA back buffer copied to the console's
-// framebuffer, rectangles with rounded corners, images with alpha, and text through FreeType
+// Small software renderer for the GUI. Layout works in 1280x720 units (W, H); the back buffer
+// is 1920x1080 (PW, PH; scale S = 1.5), so text and pictures are drawn at the screen's real
+// resolution on Switch 2 (and docked) instead of being blown up by the system. Copied to the console's
+// framebuffer; pictures are filtered (bilinear),  rectangles with rounded corners, images with alpha, and text through FreeType
 // with the console's shared font (Nintendo's standard font and its button glyphs).
 #pragma once
 
@@ -17,7 +19,9 @@
 
 namespace gfx {
 
-constexpr int W = 1280, H = 720;
+constexpr int W = 1280, H = 720;        // layout units
+constexpr int PW = 1920, PH = 1080;     // pixels
+constexpr float S = 1.5f;
 
 inline uint32_t rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
     return (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | ((uint32_t)a << 24);
@@ -33,9 +37,9 @@ class Renderer {
 public:
     bool init() {
         NWindow* win = nwindowGetDefault();
-        if (R_FAILED(framebufferCreate(&m_fb, win, W, H, PIXEL_FORMAT_RGBA_8888, 2))) return false;
+        if (R_FAILED(framebufferCreate(&m_fb, win, PW, PH, PIXEL_FORMAT_RGBA_8888, 2))) return false;
         framebufferMakeLinear(&m_fb);
-        m_buf.assign(W * H, 0);
+        m_buf.assign(PW * PH, 0);
         if (FT_Init_FreeType(&m_ft)) return false;
         // the console's fonts; DejaVu from the SD card if the shared font is missing
         if (R_SUCCEEDED(plInitialize(PlServiceType_User))) {
@@ -61,7 +65,7 @@ public:
     void present() {
         u32 stride = 0;
         u8* dst = (u8*)framebufferBegin(&m_fb, &stride);
-        for (int y = 0; y < H; y++) std::memcpy(dst + y * stride, &m_buf[y * W], W * 4);
+        for (int y = 0; y < PH; y++) std::memcpy(dst + y * stride, &m_buf[y * PW], PW * 4);
         framebufferEnd(&m_fb);
     }
 
@@ -71,46 +75,41 @@ public:
     std::vector<uint32_t>& buffer() { return m_buf; }
 
     /// Filled circle, antialiased
-    void circle(int cx, int cy, int r, uint32_t c) { rect(cx - r, cy - r, 2 * r, 2 * r, c, r); }
+    void circle(float cx, float cy, float r, uint32_t c) { rect(cx - r, cy - r, 2 * r, 2 * r, c, r); }
 
     /// Ring of thickness t (outer radius r), antialiased
-    void ring(int cx, int cy, int r, int t, uint32_t c) {
-        for (int y = cy - r - 1; y <= cy + r + 1; y++) {
+    void ring(float cx, float cy, float r, float t, uint32_t c) {
+        const float X = cx * S, Y = cy * S, R = r * S, T = t * S;
+        for (int y = (int)(Y - R - 1); y <= (int)(Y + R + 1); y++) {
             if (y < m_cy0 || y >= m_cy1) continue;
-            for (int x = cx - r - 1; x <= cx + r + 1; x++) {
-                const float d = std::sqrt((float)((x - cx) * (x - cx) + (y - cy) * (y - cy)));
-                const float out = d - (float)r, in = (float)(r - t) - d;
-                const float e = std::max(out, in);
+            for (int x = (int)(X - R - 1); x <= (int)(X + R + 1); x++) {
+                const float d = std::sqrt((x + 0.5f - X) * (x + 0.5f - X) + (y + 0.5f - Y) * (y + 0.5f - Y));
+                const float e = std::max(d - R, (R - T) - d);
                 if (e >= 0.5f) continue;
-                blend(x, y, c, e <= -0.5f ? 255 : (int)((0.5f - e) * 255));
+                blendP(x, y, c, e <= -0.5f ? 255 : (int)((0.5f - e) * 255));
             }
         }
     }
 
-    /// Image drawn inside a circle of radius r (cut to the circle)
-    void imageRound(const Image& im, int cx, int cy, int r) {
+    /// Image drawn inside a circle of radius r (cut to the circle, soft edge)
+    void imageRound(const Image& im, float cx, float cy, float r) {
         if (!im.ok()) return;
-        const int s = 2 * r;
-        const float sc = std::min((float)s / im.w, (float)s / im.h);
-        const int dw = std::max(1, (int)(im.w * sc)), dh = std::max(1, (int)(im.h * sc));
-        const int ox = cx - dw / 2, oy = cy - dh / 2;
-        for (int j = 0; j < dh; j++) {
-            const int sy = std::min(im.h - 1, (int)(j / sc));
-            for (int i = 0; i < dw; i++) {
-                const int x = ox + i, y = oy + j;
-                if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r) continue;
-                const uint32_t p = im.px[sy * im.w + std::min(im.w - 1, (int)(i / sc))];
-                blend(x, y, p | 0xff000000, (int)(p >> 24));
-            }
-        }
+        const float s = std::min(2 * r / im.w, 2 * r / im.h);
+        const float X = cx * S, Y = cy * S, R = r * S;
+        drawImage(im, X - im.w * s * S / 2, Y - im.h * s * S / 2, im.w * s * S, im.h * s * S, X, Y, R);
     }
 
-    void setClip(int x, int y, int w, int h) { m_cx0 = std::max(0, x); m_cy0 = std::max(0, y); m_cx1 = std::min(W, x + w); m_cy1 = std::min(H, y + h); }
-    void resetClip() { m_cx0 = 0; m_cy0 = 0; m_cx1 = W; m_cy1 = H; }
+    /// Clip in layout units
+    void setClip(float x, float y, float w, float h) {
+        m_cx0 = std::max(0, (int)(x * S)); m_cy0 = std::max(0, (int)(y * S));
+        m_cx1 = std::min(PW, (int)((x + w) * S)); m_cy1 = std::min(PH, (int)((y + h) * S));
+    }
+    void resetClip() { m_cx0 = 0; m_cy0 = 0; m_cx1 = PW; m_cy1 = PH; }
 
-    void blend(int x, int y, uint32_t c, int alpha) {
+    /// One pixel of the back buffer (pixel units)
+    void blendP(int x, int y, uint32_t c, int alpha) {
         if (x < m_cx0 || y < m_cy0 || x >= m_cx1 || y >= m_cy1 || alpha <= 0) return;
-        uint32_t& d = m_buf[y * W + x];
+        uint32_t& d = m_buf[y * PW + x];
         const int a = alpha * (int)(c >> 24) / 255;
         if (a >= 255) { d = c | 0xff000000; return; }
         const int r = ((c & 0xff) * a + (d & 0xff) * (255 - a)) / 255;
@@ -119,29 +118,29 @@ public:
         d = (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | 0xff000000;
     }
 
-    /// Filled rectangle with rounded corners (radius r), antialiased edges
-    void rect(int x, int y, int w, int h, uint32_t c, int r = 0) {
-        for (int j = 0; j < h; j++) {
-            const int py = y + j;
-            if (py < m_cy0 || py >= m_cy1) continue;
-            for (int i = 0; i < w; i++) {
-                int cov = 255;
-                if (r > 0) {
-                    const int dx = i < r ? r - i : (i >= w - r ? i - (w - r - 1) : 0);
-                    const int dy = j < r ? r - j : (j >= h - r ? j - (h - r - 1) : 0);
-                    if (dx && dy) {
-                        const float d = std::sqrt((float)(dx * dx + dy * dy)) - (float)r;
-                        if (d >= 0.5f) continue;
-                        cov = d <= -0.5f ? 255 : (int)((0.5f - d) * 255);
-                    }
+    /// Filled rectangle with rounded corners (radius r), antialiased edges (layout units)
+    void rect(float x, float y, float w, float h, uint32_t c, float r = 0) {
+        const float X0 = x * S, Y0 = y * S, X1 = (x + w) * S, Y1 = (y + h) * S, R = std::min(r * S, std::min(X1 - X0, Y1 - Y0) / 2);
+        const int ix0 = std::max(m_cx0, (int)std::floor(X0)), ix1 = std::min(m_cx1, (int)std::ceil(X1));
+        const int iy0 = std::max(m_cy0, (int)std::floor(Y0)), iy1 = std::min(m_cy1, (int)std::ceil(Y1));
+        for (int py = iy0; py < iy1; py++) {
+            const float fy = py + 0.5f;
+            const float covY = std::clamp(std::min(fy - Y0, Y1 - fy) + 0.5f, 0.0f, 1.0f);
+            for (int px = ix0; px < ix1; px++) {
+                const float fx = px + 0.5f;
+                float cov = std::min(covY, std::clamp(std::min(fx - X0, X1 - fx) + 0.5f, 0.0f, 1.0f));
+                if (R > 0) {
+                    const float dx = fx < X0 + R ? X0 + R - fx : (fx > X1 - R ? fx - (X1 - R) : 0);
+                    const float dy = fy < Y0 + R ? Y0 + R - fy : (fy > Y1 - R ? fy - (Y1 - R) : 0);
+                    if (dx > 0 && dy > 0) cov = std::min(cov, std::clamp(R - std::sqrt(dx * dx + dy * dy) + 0.5f, 0.0f, 1.0f));
                 }
-                blend(x + i, py, c, cov);
+                if (cov > 0) blendP(px, py, c, (int)(cov * 255));
             }
         }
     }
 
     /// Rounded outline of thickness t
-    void frame(int x, int y, int w, int h, uint32_t c, int t, int r) {
+    void frame(float x, float y, float w, float h, uint32_t c, float t, float r) {
         rect(x, y, w, t, c);
         rect(x, y + h - t, w, t, c);
         rect(x, y + t, t, h - 2 * t, c);
@@ -149,53 +148,94 @@ public:
         (void)r;
     }
 
-    /// Image scaled to fit (w x h), centered, keeping its aspect ratio
-    void image(const Image& im, int x, int y, int w, int h) {
+    /// Image scaled to fit (w x h), centered, keeping its aspect ratio (layout units)
+    void image(const Image& im, float x, float y, float w, float h) {
         if (!im.ok()) return;
-        const float s = std::min((float)w / im.w, (float)h / im.h);
-        const int dw = std::max(1, (int)(im.w * s)), dh = std::max(1, (int)(im.h * s));
-        const int ox = x + (w - dw) / 2, oy = y + (h - dh) / 2;
-        for (int j = 0; j < dh; j++) {
-            const int sy = std::min(im.h - 1, (int)(j / s));
-            for (int i = 0; i < dw; i++) {
-                const int sx = std::min(im.w - 1, (int)(i / s));
-                const uint32_t p = im.px[sy * im.w + sx];
-                blend(ox + i, oy + j, p | 0xff000000, (int)(p >> 24));
-            }
-        }
+        const float s = std::min(w / im.w, h / im.h);
+        const float dw = im.w * s, dh = im.h * s;
+        drawImage(im, (x + (w - dw) / 2) * S, (y + (h - dh) / 2) * S, dw * S, dh * S);
     }
 
-    /// Width of a UTF-8 string at pixel size px
+    /// Bilinear sample (premultiplied, so no dark fringes); u, v in source pixels
+    static void sample(const Image& im, float u, float v, float& r, float& g, float& b, float& a) {
+        const float sx = u - 0.5f, sy = v - 0.5f;
+        const int ix = (int)std::floor(sx), iy = (int)std::floor(sy);
+        const float tx = sx - ix, ty = sy - iy;
+        r = g = b = a = 0;
+        for (int q = 0; q < 4; q++) {
+            const int xx = std::clamp(ix + (q & 1), 0, im.w - 1), yy = std::clamp(iy + (q >> 1), 0, im.h - 1);
+            const float wgt = ((q & 1) ? tx : 1 - tx) * ((q >> 1) ? ty : 1 - ty);
+            const uint32_t p = im.px[yy * im.w + xx];
+            const float pa = (p >> 24) / 255.0f * wgt;
+            r += (p & 0xff) * pa, g += ((p >> 8) & 0xff) * pa, b += ((p >> 16) & 0xff) * pa, a += pa;
+        }
+        if (a > 0.001f) r /= a, g /= a, b /= a;
+    }
+
+    /// Image into a pixel rectangle; when shrinking a lot, a box of samples (no shimmer)
+    void drawImage(const Image& im, float X, float Y, float DW, float DH, float ccx = 0, float ccy = 0, float cr = 0) {
+        const float kx = im.w / DW, ky = im.h / DH;
+        const int n = std::clamp((int)std::ceil(std::max(kx, ky)), 1, 3);   // samples per axis
+        const int x0 = std::max(m_cx0, (int)std::floor(X)), x1 = std::min(m_cx1, (int)std::ceil(X + DW));
+        const int y0 = std::max(m_cy0, (int)std::floor(Y)), y1 = std::min(m_cy1, (int)std::ceil(Y + DH));
+        for (int y = y0; y < y1; y++)
+            for (int x = x0; x < x1; x++) {
+                float edge = 1;
+                if (cr > 0) {
+                    const float d = std::sqrt((x + 0.5f - ccx) * (x + 0.5f - ccx) + (y + 0.5f - ccy) * (y + 0.5f - ccy));
+                    edge = std::clamp(cr - d + 0.5f, 0.0f, 1.0f);
+                    if (edge <= 0) continue;
+                }
+                float R = 0, G = 0, B = 0, A = 0;
+                for (int j = 0; j < n; j++)
+                    for (int i = 0; i < n; i++) {
+                        const float fx = x + (i + 0.5f) / n, fy = y + (j + 0.5f) / n;
+                        if (fx < X || fy < Y || fx >= X + DW || fy >= Y + DH) continue;
+                        float r, g, b, a;
+                        sample(im, (fx - X) * kx, (fy - Y) * ky, r, g, b, a);
+                        R += r * a, G += g * a, B += b * a, A += a;
+                    }
+                if (A <= 0.001f) continue;
+                const uint32_t c = rgba((uint8_t)std::min(255.0f, R / A), (uint8_t)std::min(255.0f, G / A), (uint8_t)std::min(255.0f, B / A));
+                blendP(x, y, c, (int)(A / (n * n) * 255 * edge));
+            }
+    }
+
+    /// Width of a UTF-8 string at size px (layout units)
     int textWidth(const std::string& s, int px) {
         int w = 0;
-        for (uint32_t cp : decode(s)) w += glyph(cp, px).adv;
-        return w;
+        const int P = (int)std::lround(px * S);
+        for (uint32_t cp : decode(s)) w += glyph(cp, P).adv;
+        return (int)std::lround(w / S);
     }
 
-    /// Draws UTF-8 text with its top at y; clipped to maxW with "..." when given
-    int text(const std::string& s, int x, int y, int px, uint32_t c, int maxW = 0) {
+    /// Draws UTF-8 text with its top at y; clipped to maxW with "..." when given (layout units)
+    int text(const std::string& s, float x, float y, int px, uint32_t c, int maxW = 0) {
+        const int P = (int)std::lround(px * S);
         std::vector<uint32_t> cps = decode(s);
         if (maxW > 0 && textWidth(s, px) > maxW) {
-            const int dots = glyph('.', px).adv * 3;
+            const float M = maxW * S;
+            const int dots = glyph('.', P).adv * 3;
             int w = 0;
             size_t n = 0;
-            while (n < cps.size() && w + glyph(cps[n], px).adv + dots <= maxW) w += glyph(cps[n++], px).adv;
+            while (n < cps.size() && w + glyph(cps[n], P).adv + dots <= M) w += glyph(cps[n++], P).adv;
             cps.resize(n);
             cps.push_back('.'); cps.push_back('.'); cps.push_back('.');
         }
-        const int base = y + px * 4 / 5;
-        int pen = x;
+        const int base = (int)std::lround(y * S) + P * 4 / 5;
+        const int x0 = (int)std::lround(x * S);
+        int pen = x0;
         for (uint32_t cp : cps) {
-            const Glyph& g = glyph(cp, px);
+            const Glyph& g = glyph(cp, P);
             for (int j = 0; j < g.h; j++)
                 for (int i = 0; i < g.w; i++)
-                    blend(pen + g.left + i, base - g.top + j, c, g.bmp[j * g.w + i]);
+                    if (g.bmp[j * g.w + i]) blendP(pen + g.left + i, base - g.top + j, c, g.bmp[j * g.w + i]);
             pen += g.adv;
         }
-        return pen - x;
+        return (int)std::lround((pen - x0) / S);
     }
 
-    void textCentered(const std::string& s, int cx, int y, int px, uint32_t c, int maxW = 0) {
+    void textCentered(const std::string& s, float cx, float y, int px, uint32_t c, int maxW = 0) {
         const int w = std::min(maxW > 0 ? maxW : 100000, textWidth(s, px));
         text(s, cx - w / 2, y, px, c, maxW);
     }
@@ -251,7 +291,7 @@ private:
     FT_Library m_ft = nullptr;
     FT_Face m_face = nullptr, m_ext = nullptr;
     bool m_pl = false;
-    int m_cx0 = 0, m_cy0 = 0, m_cx1 = W, m_cy1 = H;
+    int m_cx0 = 0, m_cy0 = 0, m_cx1 = PW, m_cy1 = PH;
     std::map<uint64_t, Glyph> m_glyphs;
 };
 
