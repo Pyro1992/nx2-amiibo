@@ -754,7 +754,10 @@ inline void card(int x, int y, int w, int h, bool cur, bool picked, const gfx::I
     g_r.textCentered(sub, x + w / 2, y + h - 22, 13, cDim, w - 16);
     if (picked) {
         g_r.circle(x + w - 20, y + 20, 13, accent);
-        g_r.textCentered("\u2713", x + w - 20, y + 9, 18, rgba(255, 255, 255));
+        // the check mark drawn (the console's font has no ✓)
+        const float cx = x + w - 20, cy = y + 20;
+        g_r.line(cx - 6, cy + 0.5f, cx - 2, cy + 4.5f, 3, rgba(255, 255, 255));
+        g_r.line(cx - 2, cy + 4.5f, cx + 6, cy - 4.5f, 3, rgba(255, 255, 255));
     }
     if (!tag.empty()) badge(tag, x + 8, y + 8, tagColour, 12);
 }

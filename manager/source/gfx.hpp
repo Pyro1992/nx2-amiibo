@@ -91,6 +91,20 @@ public:
         }
     }
 
+    /// Thick line with round ends, antialiased (layout units)
+    void line(float x0, float y0, float x1, float y1, float t, uint32_t c) {
+        const float ax = x0 * S, ay = y0 * S, bx = x1 * S, by = y1 * S, R = t * S / 2;
+        const float dx = bx - ax, dy = by - ay, len2 = std::max(1e-4f, dx * dx + dy * dy);
+        for (int y = (int)(std::min(ay, by) - R - 1); y <= (int)(std::max(ay, by) + R + 1); y++)
+            for (int x = (int)(std::min(ax, bx) - R - 1); x <= (int)(std::max(ax, bx) + R + 1); x++) {
+                const float px = x + 0.5f - ax, py = y + 0.5f - ay;
+                const float k = std::clamp((px * dx + py * dy) / len2, 0.0f, 1.0f);
+                const float ex = px - k * dx, ey = py - k * dy;
+                const float cov = std::clamp(R - std::sqrt(ex * ex + ey * ey) + 0.5f, 0.0f, 1.0f);
+                if (cov > 0) blendP(x, y, c, (int)(cov * 255));
+            }
+    }
+
     /// Image drawn inside a circle of radius r (cut to the circle, soft edge)
     void imageRound(const Image& im, float cx, float cy, float r) {
         if (!im.ok()) return;
