@@ -31,6 +31,16 @@ namespace app {
 
 using gfx::rgba;
 
+/// Language: German when the console is set to German, else English
+inline bool g_de = true;
+inline void initLanguage() {
+    if (R_FAILED(setInitialize())) return;
+    u64 code = 0;
+    SetLanguage lang;
+    if (R_SUCCEEDED(setGetSystemLanguage(&code)) && R_SUCCEEDED(setMakeLanguage(code, &lang))) g_de = lang == SetLanguage_DE;
+    setExit();
+}
+
 // ---------------------------------------------------------------- look
 
 const uint32_t cBg0 = rgba(20, 22, 33), cBg1 = rgba(11, 12, 18), cPanel = rgba(29, 32, 46), cCard = rgba(36, 40, 56),

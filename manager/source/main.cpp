@@ -15,6 +15,7 @@
 #include "tab_generator.hpp"
 #include "tab_scanner.hpp"
 #include "tab_games.hpp"
+#include "tab_showcase.hpp"
 
 using namespace app;
 
@@ -43,6 +44,7 @@ void enterTab(int tab) {
 int main(int, char**) {
     padConfigureInput(8, HidNpadStyleSet_NpadStandard);
     padInitializeAny(&g_pad);
+    initLanguage();
     if (!g_r.init()) return 1;
     makeBackground();
     mkdir("sdmc:/switch", 0777);
@@ -55,11 +57,26 @@ int main(int, char**) {
         padUpdate(&g_pad);
         const u64 down = padGetButtonsDown(&g_pad), held = padGetButtons(&g_pad);
         if (down & HidNpadButton_Plus) break;
+        if (showcase::g_open) {
+            g_pics.frame();
+            showcase::input(down, held);
+            if (showcase::g_open) showcase::draw();
+            else collection::draw();
+            g_r.present();
+            svcSleepThread(16'000'000);
+            continue;
+        }
         if (down & (HidNpadButton_L | HidNpadButton_R)) enterTab((g_tab + ((down & HidNpadButton_R) ? 1 : 3)) % 4);
         const u64 step = repeatDirs(down, held);
         g_pics.frame();
         switch (g_tab) {
-            case 0: collection::input(down, step); break;
+            case 0:
+                collection::input(down, step);
+                if (collection::g_wantShow) {
+                    collection::g_wantShow = false;
+                    showcase::open(collection::g_cur);
+                }
+                break;
             case 1: generator::input(down, step); break;
             case 2: scanner::poll(); break;
             default: games::input(down, step); break;

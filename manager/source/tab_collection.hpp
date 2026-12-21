@@ -11,6 +11,7 @@ inline int g_cur = 0, g_first = 0;
 inline int g_group = -1;                 // -1 all, else an index into g_groups
 inline std::vector<std::string> g_groups;
 inline std::vector<int> g_view;
+inline bool g_wantShow = false;   // A: open the showcase (tab_showcase.hpp)
 
 inline void rebuild() {
     g_groups.clear();
@@ -80,7 +81,7 @@ inline void draw() {
         ty += 8;
         g_r.textCentered(std::string(kY) + " Löschen", px + pw / 2, ty, 18, cRed);
     }
-    std::string hints = std::string(kZL) + kZR + " Serie   " + kY + " Löschen   " + kX + " Bilder laden   " + kMinus + " Neu einlesen";
+    std::string hints = std::string(kA) + " Vitrine   " + kZL + kZR + " Serie   " + kY + " Löschen   " + kX + " Bilder laden   " + kMinus + " Neu einlesen";
     if (g_dl.pending()) hints += "   (" + std::to_string(g_dl.pending()) + " Bilder werden geladen)";
     drawFooter(hints);
 }
@@ -93,6 +94,7 @@ inline void input(u64 down, u64 step) {
         g_cur = g_first = 0;
         rebuild();
     }
+    if ((down & HidNpadButton_A) && !g_view.empty()) g_wantShow = true;
     if (down & HidNpadButton_Minus) {
         scanOwned();
         rebuild();
