@@ -1,5 +1,5 @@
 #!/bin/sh
-# Embeds both module builds (normal and self-attach) in the manager
+# Embeds the module builds (normal, self-attach, self-attach + FPS counter) in the manager
 set -e
 cd "$(dirname "$0")"
 {
@@ -7,4 +7,5 @@ cd "$(dirname "$0")"
   echo "#pragma once"
   (cd ../module/build && xxd -i -n kModNormal subsdk)
   (cd ../module/build-attach && xxd -i -n kModAttach subsdk)
+  (cd ../module/build-fps && xxd -i -n kModAttachFps subsdk)
 } | sed 's/unsigned char/static const unsigned char/; s/unsigned int/static const unsigned int/' > source/modules.h

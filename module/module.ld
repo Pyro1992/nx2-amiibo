@@ -60,6 +60,7 @@ SECTIONS
 
   . = ALIGN(0x1000);
   .data : {
+    KEEP (*(.data.kaihen_cpu))      /* self-attach build only: core load + frame rate (gamestats.c) */
     KEEP (*(.data.nx2amiibo_block))
     *(.data .data.*)
   } :data

@@ -52,6 +52,10 @@ static void attach(void) {
 
 #define HIDDEN __attribute__((visibility("hidden")))
 
+#ifdef NX2AMIIBO_FPS
+HIDDEN void nx2amiiboGameStats(void);
+#endif
+
 /// rtld keeps its record of this module here; MOD0 points at it.
 HIDDEN __attribute__((aligned(16))) u8 kaihenModuleObject[0x400];
 
@@ -594,6 +598,9 @@ static void hook(void) {
 HIDDEN void nx2amiiboInit(void) {
 #ifdef NX2AMIIBO_ATTACH
     attach();
+#endif
+#ifdef NX2AMIIBO_FPS
+    nx2amiiboGameStats();   // (gamestats.c: core load + frame rate, like kaiHEN's subsdk_fps)
 #endif
     hook();
 }

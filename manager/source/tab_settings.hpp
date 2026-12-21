@@ -40,6 +40,7 @@ inline void load() {
         if (k == "update_check") g_autoCheck = atoi(v.c_str()) != 0;
         if (k == "online") g_online = atoi(v.c_str()) != 0;
         if (k == "online_asked") g_onlineAsked = atoi(v.c_str()) != 0;
+        if (k == "fps_module") app::g_fpsModule = atoi(v.c_str()) != 0;
     }
     applyLanguage();
 }
@@ -48,7 +49,8 @@ inline void save() {
     mkdir("sdmc:/config", 0777);
     mkdir(kCfgDir, 0777);
     writeText(kCfg, "language=" + std::to_string(g_langSetting) + "\nupdate_check=" + std::to_string(g_autoCheck ? 1 : 0) +
-                        "\nonline=" + std::to_string(g_online ? 1 : 0) + "\nonline_asked=" + std::to_string(g_onlineAsked ? 1 : 0) + "\n");
+                        "\nonline=" + std::to_string(g_online ? 1 : 0) + "\nonline_asked=" + std::to_string(g_onlineAsked ? 1 : 0) +
+                        "\nfps_module=" + std::to_string(app::g_fpsModule ? 1 : 0) + "\n");
 }
 
 // ---------------------------------------------------------------- updates
@@ -300,7 +302,8 @@ inline std::string statusText() {
     }
 }
 
-constexpr int kItems = 6;
+constexpr int kItems = 7;
+constexpr int kPitch = 58;   // row pitch: seven rows above the status lines
 
 inline void drawPage() {
     drawHeader(L("Einstellungen", "Settings"));
@@ -321,21 +324,22 @@ inline void drawPage() {
         {L("Beim Start nach Updates suchen", "Check for updates at start"), g_autoCheck ? L("An", "On") : L("Aus", "Off"), g_autoCheck ? cGreen : cGrey},
         {L("Updates (GitHub)", "Updates (GitHub)"), up, (Up)g_up.load() == Up::Newer ? cYellow : cText},
         {L("Bilder neu laden (volle Größe)", "Reload pictures (full size)"), "", cText},
+        {L("Experte: FPS-Zähler im Modul (Switch 1)", "Expert: FPS counter in the module (Switch 1)"), app::g_fpsModule ? L("An", "On") : L("Aus", "Off"), app::g_fpsModule ? cYellow : cGrey},
         {L("App beenden", "Exit the app"), "", cText},
     };
     for (int i = 0; i < kItems; i++) {
-        const int ry = y0 + 76 + i * 70;
+        const int ry = y0 + 70 + i * kPitch;
         const bool cur = i == g_cur;
-        if (cur) g_r.rect(x + 20, ry - 3, w - 40, 62, cTabColour[g_tab], 16);
-        g_r.rect(x + 23, ry, w - 46, 56, cur ? cCardHi : cCard, 14);
-        g_r.text(rows[i].name, x + 44, ry + 16, 20, cText, w - 380);
+        if (cur) g_r.rect(x + 20, ry - 3, w - 40, kPitch - 2, cTabColour[g_tab], 16);
+        g_r.rect(x + 23, ry, w - 46, kPitch - 8, cur ? cCardHi : cCard, 14);
+        g_r.text(rows[i].name, x + 44, ry + 13, 20, cText, w - 380);
         if (!rows[i].value.empty()) {
             const int vw = g_r.textWidth(rows[i].value, 18);
-            g_r.text(rows[i].value, x + w - 44 - vw, ry + 17, 18, rows[i].vc);
+            g_r.text(rows[i].value, x + w - 44 - vw, ry + 14, 18, rows[i].vc);
         }
     }
-    g_r.text(std::string(L("Status: ", "Status: ")) + statusText(), x + 44, y0 + 76 + kItems * 70 + 6, 16, cDim, w - 88);
-    g_r.text(std::string("github.com/") + kRepo, x + 44, y0 + 76 + kItems * 70 + 32, 15, cFaint, w - 88);
+    g_r.text(std::string(L("Status: ", "Status: ")) + statusText(), x + 44, y0 + 70 + kItems * kPitch + 4, 16, cDim, w - 88);
+    g_r.text(std::string("github.com/") + kRepo, x + 44, y0 + 70 + kItems * kPitch + 28, 15, cFaint, w - 88);
     drawFooter(std::string(kA) + L(" Ändern / Ausführen   ", " Change / Run   ") + kB + L(" Zurück", " Back"));
 }
 
@@ -394,6 +398,22 @@ inline void input(u64 down, u64 step) {
                 for (const Owned& o : g_owned) g_dl.want(o.id);
                 toast(std::to_string(n) + L(" Bilder gelöscht, werden neu geladen", " pictures deleted, loading again"));
             }
+            break;
+        }
+        case 5: {
+            if (!app::g_fpsModule) {
+                const int c = choose(L("FPS-Zähler im Modul einschalten?", "Switch on the FPS counter in the module?"),
+                                     {L("Für Spiele, an die sich das Modul selbst anhängt (Switch-1-Spiele; Switch-2-Spiele mit attach = 0).", "For games the module attaches itself to (Switch 1 games; Switch 2 games with attach = 0)."),
+                                      L("Es bringt kaiHENs FPS-Zähler (subsdk_fps) mit: NX2 Monitor und Sky-OC zeigen dann FPS und CPU-Last.", "It brings kaiHEN's FPS counter (subsdk_fps): NX2 Monitor and Sky-OC then show FPS and CPU load."),
+                                      L("WARNUNG: Experimentell, hängt sich in die Grafik des Spiels. Stürzt ein Spiel ab: wieder ausschalten.", "WARNING: experimental, hooks the game's graphics. If a game crashes: switch it off again.")},
+                                     {L("Einschalten", "Switch on"), L("Abbrechen", "Cancel")}, [] { drawPage(); });
+                if (c != 0) break;
+            }
+            app::g_fpsModule = !app::g_fpsModule;
+            save();
+            const int n = games::switchFpsBuild([] { drawPage(); });
+            toast(std::string(app::g_fpsModule ? L("FPS-Zähler an", "FPS counter on") : L("FPS-Zähler aus", "FPS counter off")) +
+                  (n ? ", " + std::to_string(n) + L(" Spiele umgestellt", " games switched") : ""));
             break;
         }
         default: g_quit = true; break;

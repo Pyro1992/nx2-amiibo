@@ -7,8 +7,10 @@
 //   exefs/subsdkN.bak and put back when the module comes out), or install beside it. kaiHEN takes
 //   "subsdk9.bak" for a plain file, not a module.
 // - Which build goes in follows kaihen.ini: where kaiHEN's attach is off for the game, the build
-//   that attaches itself.
+//   that attaches itself; with the expert setting "FPS-Zähler" that build with kaiHEN's frame
+//   counter and core sampler (kaiHEN gives its own subsdk_fps only to 04... games with attach on).
 #pragma once
+#include <functional>
 #include <lz4.h>
 #include "common.hpp"
 #include "inflate.hpp"
@@ -119,6 +121,10 @@ std::vector<int> g_view;
 std::string modPath(const Game& g, int slot) { return g.dir + "/exefs/subsdk" + std::to_string(slot); }
 
 const u8* wanted(const Game& g, size_t& n) {
+    if (g.selfAttach && g_fpsModule) {
+        n = kModAttachFps_len;
+        return kModAttachFps;
+    }
     n = g.selfAttach ? kModAttach_len : kModNormal_len;
     return g.selfAttach ? kModAttach : kModNormal;
 }
@@ -322,6 +328,30 @@ void toggle(Game& g) {
     err = install(g, slot, replace);
     scan(g);
     toast(err.empty() ? g.name + L(": Modul installiert", ": module installed") + (replace ? ", Original gesichert (.bak)" : "") : err);
+}
+
+/// After the FPS setting changed: rescans the games (if loaded) and offers to switch the installed
+/// self-attach games to the other build. Returns how many are switched.
+int switchFpsBuild(const std::function<void()>& redraw) {
+    if (g_games.empty()) return 0;
+    int affected = 0;
+    for (auto& g : g_games) {
+        scan(g);
+        if (g.selfAttach && g.st == St::Update) affected++;
+    }
+    if (!affected) return 0;
+    const int c = choose(L("Installierte Module umstellen?", "Switch installed modules?"),
+                         {std::to_string(affected) + L(" Spiele haben das Modul, das sich selbst anhängt.", " games have the module that attaches itself."),
+                          L("Später geht es auch im Tab Spiele mit Y.", "You can also do it later in the Games tab with Y.")},
+                         {L("Jetzt umstellen", "Switch now"), L("Später", "Later")}, redraw);
+    if (c != 0) return 0;
+    int n = 0;
+    for (auto& g : g_games)
+        if (g.selfAttach && g.st == St::Update) {
+            if (install(g, g.ourSlot, false).empty()) n++;
+            scan(g);
+        }
+    return n;
 }
 
 void updateAll() {

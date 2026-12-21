@@ -69,7 +69,9 @@ void draw() {
         row(L("Titel-ID", "Title ID"), id);
         row("amiibo", g.amiibo > 0 ? L("ja, ", "yes, ") + std::to_string(g.amiibo) + L(" Figuren", " figures") : g.amiibo == 0 ? L("ja", "yes") : L("nicht in der Liste", "not in the list"));
         row(L("Modul", "Module"), g.ourSlot >= 0 ? "subsdk" + std::to_string(g.ourSlot) + (g.st == St::Update ? L(" (alt)", " (old)") : "") : "-");
-        row(L("Variante", "Variant"), g.selfAttach ? L("hängt sich selbst an", "attaches itself") : L("über kaiHEN attach", "through kaiHEN attach"));
+        row(L("Variante", "Variant"), !g.selfAttach ? L("über kaiHEN attach", "through kaiHEN attach")
+                                      : g_fpsModule ? L("hängt sich selbst an + FPS", "attaches itself + FPS")
+                                                    : L("hängt sich selbst an", "attaches itself"));
         std::string f;
         for (int sl : g.foreign) f += (f.empty() ? "subsdk" : ", subsdk") + std::to_string(sl);
         row(L("Andere", "Others"), f.empty() ? "-" : f);

@@ -34,6 +34,7 @@ using gfx::rgba;
 /// Language: German when the console is set to German, else English; settings can force one
 inline bool g_de = true;
 inline bool g_allowOnline = false;   // the user allowed the internet (settings); nothing goes online before
+inline bool g_fpsModule = false;     // expert setting: games that attach themselves get the module with kaiHEN's FPS counter
 inline bool g_consoleDe = true;
 inline int g_langSetting = 0;   // 0 console, 1 Deutsch, 2 English
 inline const char* L(const char* de, const char* en) { return g_de ? de : en; }
