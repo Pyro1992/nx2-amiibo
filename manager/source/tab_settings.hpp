@@ -20,6 +20,8 @@ inline bool g_open = false;
 inline bool g_quit = false;
 inline int g_cur = 0;
 inline bool g_autoCheck = true;
+inline bool& g_online = app::g_allowOnline;   // internet allowed (pictures + updates); off until the user says yes
+inline bool g_onlineAsked = false;
 inline std::string g_selfPath = "sdmc:/switch/nx2-amiibo/nx2-amiibo.nro";
 
 // ---------------------------------------------------------------- settings file
@@ -36,6 +38,8 @@ inline void load() {
         const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
         if (k == "language") g_langSetting = std::clamp(atoi(v.c_str()), 0, 2);
         if (k == "update_check") g_autoCheck = atoi(v.c_str()) != 0;
+        if (k == "online") g_online = atoi(v.c_str()) != 0;
+        if (k == "online_asked") g_onlineAsked = atoi(v.c_str()) != 0;
     }
     applyLanguage();
 }
@@ -43,7 +47,8 @@ inline void load() {
 inline void save() {
     mkdir("sdmc:/config", 0777);
     mkdir(kCfgDir, 0777);
-    writeText(kCfg, "language=" + std::to_string(g_langSetting) + "\nupdate_check=" + std::to_string(g_autoCheck ? 1 : 0) + "\n");
+    writeText(kCfg, "language=" + std::to_string(g_langSetting) + "\nupdate_check=" + std::to_string(g_autoCheck ? 1 : 0) +
+                        "\nonline=" + std::to_string(g_online ? 1 : 0) + "\nonline_asked=" + std::to_string(g_onlineAsked ? 1 : 0) + "\n");
 }
 
 // ---------------------------------------------------------------- updates
@@ -178,7 +183,7 @@ inline void checkNow() {
 }
 
 inline void checkInBackground() {
-    if (!g_dl.online() || g_up == (int)Up::Checking || g_up == (int)Up::Installing) return;
+    if (!g_online || !g_dl.online() || g_up == (int)Up::Checking || g_up == (int)Up::Installing) return;
     if (g_checkThreadUp) {
         threadWaitForExit(&g_checkThread);
         threadClose(&g_checkThread);
@@ -251,6 +256,35 @@ inline void startupPrompt(const std::function<void()>& redraw) {
     if (c == 0) install();
 }
 
+// ---------------------------------------------------------------- internet
+
+/// The warning shown before anything goes online; true = the user allows it
+inline bool askOnline(const std::function<void()>& redraw) {
+    const int c = choose(L("Internet verwenden?", "Use the internet?"),
+                         {L("Für Figurenbilder und Updates (nur GitHub, nie Nintendo).", "For figure pictures and updates (GitHub only, never Nintendo)."),
+                          L("WARNUNG: Mit Homebrew nie ohne 90DNS und mit IPv6 an online gehen!", "WARNING: never go online with homebrew without 90DNS and with IPv6 on!"),
+                          L("Auch 90DNS ist nicht 100 % sicher. Auf eigene Gefahr.", "90DNS is not 100% safe either. At your own risk."),
+                          L("Ohne Internet geht alles andere genauso.", "Everything else works the same without internet.")},
+                         {L("Offline bleiben", "Stay offline"), L("Internet verwenden", "Use the internet")}, redraw);
+    return c == 1;
+}
+
+inline void setOnline(bool on) {
+    g_online = on;
+    g_onlineAsked = true;
+    save();
+    if (on) {
+        g_dl.start();
+        g_pics.reset();   // pictures that were missing get asked for again
+    }
+}
+
+/// First start: ask once
+inline void firstStartQuestion(const std::function<void()>& redraw) {
+    if (g_onlineAsked) return;
+    setOnline(askOnline(redraw));
+}
+
 // ---------------------------------------------------------------- page
 
 inline std::string statusText() {
@@ -262,11 +296,11 @@ inline std::string statusText() {
         case Up::Error: return std::string(L("Fehler: ", "Error: ")) + g_upErr;
         case Up::Installing: return L("Wird installiert ...", "Installing ...");
         case Up::Installed: return L("Installiert: neu starten", "Installed: restart");
-        default: return g_dl.online() ? L("Noch nicht gesucht", "Not checked yet") : L("Offline", "Offline");
+        default: return !g_online ? L("Internet aus", "Internet off") : g_dl.online() ? L("Noch nicht gesucht", "Not checked yet") : L("Offline", "Offline");
     }
 }
 
-constexpr int kItems = 5;
+constexpr int kItems = 6;
 
 inline void drawPage() {
     drawHeader(L("Einstellungen", "Settings"));
@@ -283,6 +317,7 @@ inline void drawPage() {
     };
     const Row rows[kItems] = {
         {L("Sprache", "Language"), lang, cText},
+        {L("Internet verwenden (Bilder + Updates)", "Use the internet (pictures + updates)"), g_online ? L("An", "On") : L("Aus", "Off"), g_online ? cYellow : cGrey},
         {L("Beim Start nach Updates suchen", "Check for updates at start"), g_autoCheck ? L("An", "On") : L("Aus", "Off"), g_autoCheck ? cGreen : cGrey},
         {L("Updates (GitHub)", "Updates (GitHub)"), up, (Up)g_up.load() == Up::Newer ? cYellow : cText},
         {L("Bilder neu laden (volle Größe)", "Reload pictures (full size)"), "", cText},
@@ -326,15 +361,28 @@ inline void input(u64 down, u64 step) {
             save();
             break;
         case 1:
+            if (g_online) {
+                setOnline(false);
+                toast(L("Internet aus: ab dem nächsten Start ganz offline", "Internet off: fully offline from the next start"));
+            } else if (askOnline([] { drawPage(); })) {
+                setOnline(true);
+            }
+            break;
+        case 2:
             g_autoCheck = !g_autoCheck;
             save();
             break;
-        case 2:
+        case 3:
             if (g_up == (int)Up::Newer) install();
+            else if (!g_online) toast(L("Internet ist aus (zweite Zeile)", "Internet is off (second row)"));
             else if (!g_dl.online()) toast(L("Kein Internet", "No internet"));
             else checkInBackground();
             break;
-        case 3: {
+        case 4: {
+            if (!g_online) {
+                toast(L("Internet ist aus", "Internet is off"));
+                break;
+            }
             const int c = choose(L("Bilder neu laden?", "Reload pictures?"),
                                  {L("Die Bilder werden gelöscht und in voller Größe neu geladen.", "The pictures are deleted and loaded again at full size.")},
                                  {L("Neu laden", "Reload"), L("Abbrechen", "Cancel")}, [] { drawPage(); });

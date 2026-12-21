@@ -33,6 +33,7 @@ using gfx::rgba;
 
 /// Language: German when the console is set to German, else English; settings can force one
 inline bool g_de = true;
+inline bool g_allowOnline = false;   // the user allowed the internet (settings); nothing goes online before
 inline bool g_consoleDe = true;
 inline int g_langSetting = 0;   // 0 console, 1 Deutsch, 2 English
 inline const char* L(const char* de, const char* en) { return g_de ? de : en; }
@@ -427,7 +428,10 @@ inline gfx::Image shrink(const unsigned char* d, int w, int h, int to) {
 /// Downloads amiibo pictures from AmiiboAPI into sdmc:/emuiibo/.images/<id>.png (what the overlay shows too)
 class Downloader {
 public:
+    /// Only once the user allowed the internet (settings); nothing goes online before
     void start() {
+        if (m_started || m_tried) return;
+        m_tried = true;
         mutexInit(&m_lock);
         mkdir("sdmc:/emuiibo", 0777);
         mkdir(kImgDir, 0777);
@@ -467,6 +471,7 @@ public:
         return n;
     }
     bool online() const { return m_started; }
+    bool m_tried = false;
 
 private:
     static size_t write(void* p, size_t s, size_t n, void* u) {

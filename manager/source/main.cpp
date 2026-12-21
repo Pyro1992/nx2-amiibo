@@ -71,11 +71,12 @@ int main(int argc, char** argv) {
     makeBackground();
     mkdir("sdmc:/switch", 0777);
     progress("NX2 Amiibo", L("Sammlung wird gelesen ...", "Reading the collection ..."), 0, 1);
-    g_dl.start();
+    if (settings::g_online) g_dl.start();   // nothing goes online unless allowed
     dropSmallPictures();
     scanOwned();
     enterTab(0);
-    if (settings::g_autoCheck) settings::checkInBackground();
+    settings::firstStartQuestion([] { drawTab(); });
+    if (settings::g_online && settings::g_autoCheck) settings::checkInBackground();
 
     while (appletMainLoop()) {
         padUpdate(&g_pad);

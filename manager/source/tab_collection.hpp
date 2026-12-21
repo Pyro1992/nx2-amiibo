@@ -101,7 +101,9 @@ inline void input(u64 down, u64 step) {
         toast(std::to_string(g_owned.size()) + L(" amiibo gefunden", " amiibo found"));
     }
     if (down & HidNpadButton_X) {
-        if (!g_dl.online()) {
+        if (!g_allowOnline) {
+            toast(L("Internet ist aus: in den Einstellungen (+) einschalten", "Internet is off: switch it on in the settings (+)"));
+        } else if (!g_dl.online()) {
             toast(L("Kein Internet: Bilder können nicht geladen werden", "No internet: pictures cannot be loaded"));
         } else {
             int n = 0;
