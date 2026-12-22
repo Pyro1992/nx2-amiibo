@@ -284,6 +284,8 @@ static u32 hAttachEvent(int which, void* ev, const DeviceHandle* h) {
 static u32 hAttachActivate(void* ev, const DeviceHandle* h) { return hAttachEvent(0, ev, h); }
 static u32 hAttachDeactivate(void* ev, const DeviceHandle* h) { return hAttachEvent(1, ev, h); }
 
+static bool isFormat3(void);
+
 static u32 hStartDetection(const DeviceHandle* h) {
     g_block.calls[NX2C_StartDetection]++;
     const int i = devIndex(h);
@@ -316,7 +318,7 @@ static u32 hStopDetection(const DeviceHandle* h) {
             // one that stays is shown again at the next StartDetection.
             s_mounted = false;
             setStatus(NX2AMIIBO_MOUNTED, false);
-            if (!g_block.keep) tagOff();
+            if (!g_block.keep && !isFormat3()) tagOff();   // format 3 (Kirby Air Riders): stays for "FIG speichern"
             rc = 0;
         }
     }
@@ -366,8 +368,6 @@ static u32 hMount2(const DeviceHandle* h, u32 type) {
     if (isFake(h)) return ResultDeviceNotFound;
     return (u32)s_real[F_Mount2]((u64)h, type, 0, 0);
 }
-
-static bool isFormat3(void);
 
 static u32 hUnmount(const DeviceHandle* h) {
     g_block.calls[NX2C_Unmount]++;
