@@ -392,6 +392,13 @@ bool removeTag() {
     return writeField(offsetof(Nx2AmiiboBlock, remove_seq), &seq, sizeof(seq));
 }
 
+/// The module's "leave it placed" switch as it is now (off without a game)
+bool keepNow() {
+    if (connect() != Conn::Ok) return false;
+    Nx2AmiiboBlock cur;
+    return readBlock(cur) && cur.keep != 0;
+}
+
 bool setKeep(bool on) {
     if (connect() != Conn::Ok) return false;
     const u32 v = on ? 1 : 0;
@@ -702,7 +709,7 @@ public:
         });
         list->addItem(remove);
 
-        auto* keep = new tsl::elm::ToggleListItem(L("Liegen lassen", "Leave it placed"), false, L("an", "on"), L("aus", "off"));
+        auto* keep = new tsl::elm::ToggleListItem(L("Liegen lassen", "Leave it placed"), keepNow(), L("an", "on"), L("aus", "off"));
         keep->setStateChangedListener([](bool on) {
             if (!setKeep(on)) notify(L("Kein Spiel mit Amiibo-Modul", "No game with the amiibo module"));
         });

@@ -320,7 +320,10 @@ static u32 hStopDetection(const DeviceHandle* h) {
             // one that stays is shown again at the next StartDetection.
             s_mounted = false;
             setStatus(NX2AMIIBO_MOUNTED, false);
-            if (!g_block.keep && (!isFormat3() || s_wrote)) tagOff();   // format 3 (Kirby Air Riders): stays for "FIG speichern"
+            // Format 3 (Kirby Air Riders) stays: the game stops detection to start it again ("FIG speichern",
+            // or after its first write); a lift planned after a write is called off for that.
+            if (isFormat3()) s_removeAt = 0;
+            else if (!g_block.keep) tagOff();   // format 3 (Kirby Air Riders): stays for "FIG speichern"
             rc = 0;
         }
     }
@@ -379,7 +382,9 @@ static u32 hUnmount(const DeviceHandle* h) {
         // a tap: lifted 1.5 s after the game is done with it. Format 3 figures (Kirby Air Riders) stay placed:
         // the game reads them first and writes when its amiibo menu closes, and would ask to place them again.
         // After a write it is lifted too: the game waits for that ("Schreibvorgang abgeschlossen").
-        if (!isFormat3() || s_wrote) s_removeAt = armGetSystemTick() + armGetSystemTickFreq() * 3 / 2;
+        // (format 3: only once written, and called off if the game stops detection meanwhile)
+        if (!isFormat3()) s_removeAt = armGetSystemTick() + armGetSystemTickFreq() * 3 / 2;
+        else if (s_wrote) s_removeAt = armGetSystemTick() + armGetSystemTickFreq() * 3;
         return 0;
     }
     if (isFake(h)) return ResultDeviceNotFound;
