@@ -304,8 +304,91 @@ inline std::string statusText() {
     }
 }
 
-constexpr int kItems = 9;
-constexpr int kPitch = 45;   // row pitch: nine rows above the status lines
+/// A JSON string's text from just after its opening quote; escapes resolved (\uXXXX to UTF-8)
+inline std::string jsonText(const std::string& j, size_t p, size_t* end) {
+    std::string o;
+    while (p < j.size() && j[p] != '"') {
+        char c = j[p++];
+        if (c != '\\' || p >= j.size()) { o += c; continue; }
+        c = j[p++];
+        if (c == 'u' && p + 4 <= j.size()) {
+            unsigned cp = (unsigned)std::strtoul(j.substr(p, 4).c_str(), nullptr, 16);
+            p += 4;
+            if (cp < 0x80) o += (char)cp;
+            else if (cp < 0x800) o += (char)(0xC0 | cp >> 6), o += (char)(0x80 | (cp & 0x3F));
+            else o += (char)(0xE0 | cp >> 12), o += (char)(0x80 | ((cp >> 6) & 0x3F)), o += (char)(0x80 | (cp & 0x3F));
+        } else {
+            o += c == 'n' ? ' ' : c == 't' ? ' ' : c;   // \" \\ \/ and the rest as themselves
+        }
+    }
+    if (end) *end = p;
+    return o;
+}
+
+/// The value of "key" in the object text obj, "" when missing
+inline std::string jsonField(const std::string& obj, const char* key) {
+    const std::string k = std::string("\"") + key + "\"";
+    size_t p = obj.find(k);
+    if (p == std::string::npos) return "";
+    p = obj.find(':', p + k.size());
+    if (p == std::string::npos) return "";
+    p = obj.find('"', p);
+    return p == std::string::npos ? "" : jsonText(obj, p + 1, nullptr);
+}
+
+/// Downloads amiiboapi.org's list, saves it as kDbFile and reloads the database
+inline void updateDb() {
+    progress(L("amiibo-Datenbank", "amiibo database"), "amiiboapi.org", 0, 2);
+    std::string err;
+    const std::string j = fetch("https://www.amiiboapi.org/api/amiibo/", err);
+    if (j.empty()) {
+        toast(std::string(L("Datenbank: Laden fehlgeschlagen: ", "Database: download failed: ")) + err);
+        return;
+    }
+    progress(L("amiibo-Datenbank", "amiibo database"), L("wird gelesen", "reading"), 1, 2);
+    std::string out;
+    std::set<int> seriesSeen;
+    int figures = 0;
+    // each figure is one flat object: {"amiiboSeries":..,"head":..,"name":..,"tail":..} (no nested braces but "release")
+    for (size_t p = j.find("\"head\""); p != std::string::npos; p = j.find("\"head\"", p + 1)) {
+        const size_t a = j.rfind('{', p), b = j.find('}', p);
+        if (a == std::string::npos || b == std::string::npos) break;
+        // "release" holds an object: take the figure's object up to the "type" field after it
+        size_t e = j.find("\"type\"", p);
+        e = e == std::string::npos ? b : j.find('}', e);
+        const std::string obj = j.substr(a, (e == std::string::npos ? b : e) - a + 1);
+        const std::string head = jsonField(obj, "head"), tail = jsonField(obj, "tail"), name = jsonField(obj, "name");
+        if (head.size() != 8 || tail.size() != 8 || name.empty()) continue;
+        out += "F\t" + head + tail + "\t" + name + "\n";
+        figures++;
+        const int sid = (int)std::strtol(tail.substr(4, 2).c_str(), nullptr, 16);
+        const std::string sname = jsonField(obj, "amiiboSeries");
+        if (!sname.empty() && seriesSeen.insert(sid).second) {
+            char b2[8];
+            std::snprintf(b2, sizeof(b2), "S\t%02x\t", sid);
+            out += b2 + sname + "\n";
+        }
+    }
+    if (figures < 100) {   // not the list we know: keep the old file
+        toast(L("Datenbank: unerwartete Antwort, nichts geändert", "Database: unexpected answer, nothing changed"));
+        return;
+    }
+    const int before = kDbCount;
+    mkdir("sdmc:/config", 0777);
+    mkdir(kCfgDir, 0777);
+    if (!writeText(kDbFile, out)) {
+        toast(L("Datenbank: Speichern fehlgeschlagen", "Database: saving failed"));
+        return;
+    }
+    loadDb();
+    generator::g_series = -1;
+    generator::rebuild();
+    toast(std::to_string(kDbCount) + L(" Figuren in der Datenbank (", " figures in the database (") +
+          (kDbCount > before ? "+" + std::to_string(kDbCount - before) + L(" neu)", " new)") : std::string(L("aktuell)", "up to date)"))));
+}
+
+constexpr int kItems = 10;
+constexpr int kPitch = 41;   // row pitch: ten rows above the status lines
 
 inline void drawPage() {
     drawHeader(L("Einstellungen", "Settings"));
@@ -330,6 +413,8 @@ inline void drawPage() {
         {L("Besitzer für virtuelle amiibo (Mii)", "Owner for virtual amiibo (Mii)"),
          exists(kOwnerMii) ? L("Übernommen", "Copied") : L("Keiner", "None"), exists(kOwnerMii) ? cGreen : cGrey},
         {L("FPS-Anzeige in der App", "FPS display in the app"), g_r.showFps ? L("An", "On") : L("Aus", "Off"), g_r.showFps ? cYellow : cGrey},
+        {L("amiibo-Datenbank aktualisieren (amiiboapi.org)", "Update the amiibo database (amiiboapi.org)"),
+         std::to_string(kDbCount) + L(" Figuren", " figures"), cText},
         {L("App beenden", "Exit the app"), "", cText},
     };
     for (int i = 0; i < kItems; i++) {
@@ -444,6 +529,11 @@ inline void input(u64 down, u64 step) {
         case 7:
             g_r.showFps = !g_r.showFps;
             save();
+            break;
+        case 8:
+            if (!g_online) toast(L("Internet ist aus (zweite Zeile)", "Internet is off (second row)"));
+            else if (!g_dl.online()) toast(L("Kein Internet", "No internet"));
+            else updateDb();
             break;
         default: g_quit = true; break;
     }

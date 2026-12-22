@@ -194,19 +194,62 @@ inline std::string jsonEsc(const std::string& s) {
 constexpr const char* kAmiiboDir = "sdmc:/emuiibo/amiibo";
 constexpr const char* kImgDir = "sdmc:/emuiibo/.images";
 
-constexpr int kDbCount = sizeof(kAmiiboNames) / sizeof(kAmiiboNames[0]);
-constexpr int kSeriesCount = sizeof(kAmiiboSeries) / sizeof(kAmiiboSeries[0]);
+// The database the app uses: the built-in one (amiibo_db.h), plus what the updater saved on the SD card
+// (kDbFile, from amiiboapi.org: newer figures and series, newer names), sorted by id.
+constexpr const char* kDbFile = "sdmc:/config/nx2-amiibo/amiibo_db.tsv";
+inline std::vector<AmiiboName> g_db;
+inline std::vector<AmiiboSeries> g_dbSeries;
+inline std::deque<std::string> g_dbText;   // the names read from kDbFile (g_db points into it)
+inline int kDbCount = 0, kSeriesCount = 0;
+
+/// Builds g_db / g_dbSeries; returns how many figures came from the file
+inline int loadDb() {
+    std::map<u64, const char*> names;
+    std::map<u8, const char*> series;
+    for (const AmiiboName& n : kAmiiboNames) names[n.id] = n.name;
+    for (const AmiiboSeries& x : kAmiiboSeries) series[x.id] = x.name;
+    g_dbText.clear();
+    int fromFile = 0;
+    // kDbFile: "F\t<16 hex id>\t<name>" and "S\t<2 hex series>\t<name>" lines
+    if (FILE* f = std::fopen(kDbFile, "rb")) {
+        char line[512];
+        while (std::fgets(line, sizeof(line), f)) {
+            char* nl = std::strpbrk(line, "\r\n");
+            if (nl) *nl = 0;
+            char* t1 = std::strchr(line, '\t');
+            char* t2 = t1 ? std::strchr(t1 + 1, '\t') : nullptr;
+            if (!t1 || !t2 || !t2[1]) continue;
+            *t1 = *t2 = 0;
+            const unsigned long long v = std::strtoull(t1 + 1, nullptr, 16);
+            g_dbText.emplace_back(t2 + 1);
+            if (line[0] == 'F' && line[1] == 0) {
+                if (!names.count(v)) fromFile++;
+                names[v] = g_dbText.back().c_str();
+            } else if (line[0] == 'S' && line[1] == 0 && v < 256) {
+                series[(u8)v] = g_dbText.back().c_str();
+            }
+        }
+        std::fclose(f);
+    }
+    g_db.clear();
+    g_dbSeries.clear();
+    for (auto& [id, n] : names) g_db.push_back({id, n});
+    for (auto& [id, n] : series) g_dbSeries.push_back({id, n});
+    kDbCount = (int)g_db.size();
+    kSeriesCount = (int)g_dbSeries.size();
+    return fromFile;
+}
 
 inline u8 seriesOf(u64 id) { return (id >> 8) & 0xff; }
 
 inline const char* seriesName(u8 id) {
-    for (const AmiiboSeries& x : kAmiiboSeries)
+    for (const AmiiboSeries& x : g_dbSeries)
         if (x.id == id) return x.name;
     return L("Unbekannte Serie", "Unknown series");
 }
 
 inline const char* dbName(u64 id) {
-    for (const AmiiboName& n : kAmiiboNames)
+    for (const AmiiboName& n : g_db)
         if (n.id == id) return n.name;
     return nullptr;
 }

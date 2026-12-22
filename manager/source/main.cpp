@@ -66,6 +66,7 @@ int main(int argc, char** argv) {
     padInitializeAny(&g_pad);
     initLanguage();
     settings::load();
+    loadDb();   // the built-in database + the updater's file (Settings)
     if (argc > 0 && argv[0] && std::strncmp(argv[0], "sdmc:/", 6) == 0) settings::g_selfPath = argv[0];
     if (!g_r.init()) return 1;
     makeBackground();

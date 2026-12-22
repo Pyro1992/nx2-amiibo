@@ -9,16 +9,16 @@ constexpr int kCols = 5, kRows = 3, kCardW = 158, kCardH = 158, kGap = 14, kGrid
 constexpr int kPanelX = kGridX + kCols * kCardW + (kCols - 1) * kGap + 26;
 
 inline int g_cur = 0, g_first = 0;
-inline int g_series = -1;                // -1 all, else an index into kAmiiboSeries
+inline int g_series = -1;                // -1 all, else an index into g_dbSeries
 inline bool g_hideOwned = false;
-inline std::vector<int> g_view;          // indexes into kAmiiboNames
+inline std::vector<int> g_view;          // indexes into g_db
 inline std::set<int> g_picked;
 
 inline void rebuild() {
     g_view.clear();
     for (int i = 0; i < kDbCount; i++) {
-        const u64 id = kAmiiboNames[i].id;
-        if (g_series >= 0 && seriesOf(id) != kAmiiboSeries[g_series].id) continue;
+        const u64 id = g_db[i].id;
+        if (g_series >= 0 && seriesOf(id) != g_dbSeries[g_series].id) continue;
         if (g_hideOwned && g_ownedIds.count(id)) continue;
         g_view.push_back(i);
     }
@@ -29,14 +29,14 @@ inline void rebuild() {
 inline int countIn(int series) {
     int n = 0;
     for (int i = 0; i < kDbCount; i++)
-        if (series < 0 || seriesOf(kAmiiboNames[i].id) == kAmiiboSeries[series].id) n++;
+        if (series < 0 || seriesOf(g_db[i].id) == g_dbSeries[series].id) n++;
     return n;
 }
 
 inline void draw() {
     drawHeader(std::to_string(kDbCount) + L(" amiibo in der Datenbank", " amiibo in the database"));
     const uint32_t acc = cTabColour[1];
-    const std::string filter = g_series < 0 ? L("Alle Serien", "All series") : kAmiiboSeries[g_series].name;
+    const std::string filter = g_series < 0 ? L("Alle Serien", "All series") : g_dbSeries[g_series].name;
     g_r.text(std::string(kZL) + "  " + filter + "  " + kZR, kGridX, kContentY - 4, 18, cDim);
     if (g_hideOwned) badge(L("ohne vorhandene", "without owned"), kGridX + g_r.textWidth(std::string(kZL) + "  " + filter + "  " + kZR, 18) + 14, kContentY - 6, cFaint, 13);
     const int gy = kContentY + 28;
@@ -44,7 +44,7 @@ inline void draw() {
         for (int c = 0; c < kCols; c++) {
             const int vi = (g_first + r) * kCols + c;
             if (vi >= (int)g_view.size()) break;
-            const AmiiboName& a = kAmiiboNames[g_view[vi]];
+            const AmiiboName& a = g_db[g_view[vi]];
             const int x = kGridX + c * (kCardW + kGap), y = gy + r * (kCardH + 12);
             const bool have = g_ownedIds.count(a.id) > 0;
             card(x, y, kCardW, kCardH - 8, vi == g_cur, g_picked.count(g_view[vi]) > 0, g_pics.get(a.id), a.name,
@@ -56,7 +56,7 @@ inline void draw() {
     const int px = kPanelX, pw = gfx::W - kPanelX - 24, py = kContentY - 6, ph = kContentH + 6;
     g_r.rect(px, py, pw, ph, alpha(cPanel, 235), 20);
     if (!g_view.empty()) {
-        const AmiiboName& a = kAmiiboNames[g_view[g_cur]];
+        const AmiiboName& a = g_db[g_view[g_cur]];
         g_r.circle(px + pw / 2, py + 104, 86, mix(cCard, acc, 0.18f));
         if (const gfx::Image* im = g_pics.get(a.id)) g_r.image(*im, px + pw / 2 - 72, py + 32, 144, 144);
         g_r.textCentered(a.name, px + pw / 2, py + 204, 22, cText, pw - 30);
@@ -82,7 +82,7 @@ inline void generate() {
     int made = 0, failed = 0, i = 0;
     const int total = (int)g_picked.size();
     for (int idx : g_picked) {
-        const AmiiboName& a = kAmiiboNames[idx];
+        const AmiiboName& a = g_db[idx];
         progress(L("amiibo werden erzeugt", "Creating amiibo"), a.name, ++i, total);
         AmiiboFiles f;
         f.id = a.id;
