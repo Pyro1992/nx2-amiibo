@@ -80,4 +80,11 @@ typedef struct Nx2AmiiboBlock {
         uint8_t result;       // 0 parsed, 1 no MOD0, 2 dynamic unreadable, 3 no symtab/strtab, 4 strtab unreadable, 5 too many
         uint8_t tables;       // bit 0 rela, bit 1 jmprel
     } cand[12];
+    // 1.1.0 (appended, older overlays/modules ignore it): newer figures. Format 3 = the larger
+    // figures of Kirby Air Riders (model id ending in 03); they carry an extended save area.
+    uint8_t format;           // (overlay) 2 or 3; 0 from an old overlay = 2
+    uint8_t ext_exists;       // overlay on place (extended.bin found); module on SetExtended
+    uint8_t _pad5[2];
+    uint32_t ext_calls;       // (module) extended-area calls the game made
+    uint8_t extended[0x60];   // the extended area (0x60 bytes on a format 3 figure)
 } Nx2AmiiboBlock;

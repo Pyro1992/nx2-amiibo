@@ -58,6 +58,8 @@ void initLanguage() {
 }
 
 constexpr const char* kDir = "sdmc:/emuiibo/amiibo";
+// the owner's Mii (nn::mii::CharInfo, 0x58 bytes), copied by the app from a registered real figure
+constexpr const char* kOwnerMii = "sdmc:/config/nx2-amiibo/owner-mii.bin";
 std::string g_placedFolder;   // the full folder of the amiibo placed last (the block holds 47 bytes of it)
 
 // ---------------------------------------------------------------- amiibo files
@@ -120,7 +122,12 @@ bool loadAmiibo(const std::string& folder, Amiibo& a) {
     // nn::nfp::ModelInfo as emuiibo makes it: character id (u16 + variant), series, number, type
     b.model[0] = gcid & 0xff;
     b.model[1] = (gcid >> 8) & 0xff;
-    b.model[2] = var & 0xff;
+    // Format 3 (Kirby Air Riders' larger figures, model id ending in 03): our writer stores "nx2_format": 3;
+    // other tools don't, but all figures of that series (0x1E) are format 3. A real scan reports the
+    // variant + 0x20 for them (found by kaiibo), and without it the game won't let the figure race.
+    const long fmt = jsonNum(j, "nx2_format");
+    b.format = (fmt == 3 || (fmt < 0 && series == 0x1E)) ? 3 : 2;
+    b.model[2] = (var & 0xff) | (b.format == 3 ? 0x20 : 0);
     b.model[3] = series & 0xff;
     b.model[4] = num & 0xff;
     b.model[5] = (num >> 8) & 0xff;
@@ -154,15 +161,37 @@ bool loadAmiibo(const std::string& folder, Amiibo& a) {
     // owner: only a figure with a Mii counts as registered
     const std::string mii = readFile(dir + "/" + (jsonStr(j, "mii_charinfo_file").empty() ? std::string("mii-charinfo.bin")
                                                                                         : jsonStr(j, "mii_charinfo_file")));
-    if (mii.size() == sizeof(b.mii)) {
-        std::memcpy(b.mii, mii.data(), sizeof(b.mii));
+    // no Mii of its own: the owner the app copied from a registered real figure (Scan tab), so games that
+    // need an owner (Kirby Air Riders) accept the figure; the nickname is then the figure's name, cut to
+    // the 10 characters a real amiibo nickname has
+    const std::string own = mii.size() == sizeof(b.mii) ? std::string() : readFile(kOwnerMii);
+    if (mii.size() == sizeof(b.mii) || own.size() == sizeof(b.mii)) {
+        std::memcpy(b.mii, (mii.size() == sizeof(b.mii) ? mii : own).data(), sizeof(b.mii));
         b.has_mii = 1;
-        std::snprintf(b.nickname, 41, "%s", jsonStr(j, "name").c_str());
+        if (mii.size() == sizeof(b.mii)) {
+            std::snprintf(b.nickname, 41, "%s", jsonStr(j, "name").c_str());
+        } else {
+            const std::string n = jsonStr(j, "name");
+            size_t cut = 0;
+            for (int chars = 0; cut < n.size() && chars < 10; chars++) {
+                cut++;
+                while (cut < n.size() && (static_cast<u8>(n[cut]) & 0xC0) == 0x80) cut++;
+            }
+            std::snprintf(b.nickname, 41, "%s", n.substr(0, std::min<size_t>(cut, 40)).c_str());
+        }
         const size_t fw = j.find("\"first_write_date\"");
         if (fw != std::string::npos) {
             b.reg_year = static_cast<u16>(std::max(0L, jsonNum(j, "y", fw)));
             b.reg_month = static_cast<u8>(std::max(0L, jsonNum(j, "m", fw)));
             b.reg_day = static_cast<u8>(std::max(0L, jsonNum(j, "d", fw)));
+        }
+    }
+    // format 3: the extended area, kept next to the areas
+    if (b.format == 3) {
+        const std::string ext = readFile(dir + "/extended.bin");
+        if (!ext.empty()) {
+            std::memcpy(b.extended, ext.data(), std::min(ext.size(), sizeof(b.extended)));
+            b.ext_exists = 1;
         }
     }
     // the game's save data: areas.json names the current one, areas/0x<id>.bin holds it
@@ -186,6 +215,12 @@ bool saveArea(const Nx2AmiiboBlock& b, u64 programId) {
     if (!b.area_exists || !b.name[0]) return false;
     const std::string rel = g_placedFolder.compare(0, std::strlen(b.name), b.name) == 0 ? g_placedFolder : std::string(b.name);
     const std::string dir = std::string(kDir) + "/" + rel;
+    if (b.format == 3 && b.ext_exists) {
+        if (FILE* e = std::fopen((dir + "/extended.bin").c_str(), "wb")) {
+            std::fwrite(b.extended, 1, sizeof(b.extended), e);
+            std::fclose(e);
+        }
+    }
     mkdir((dir + "/areas").c_str(), 0777);
     char f[64];
     std::snprintf(f, sizeof(f), "/areas/0x%08X.bin", b.area_access_id);

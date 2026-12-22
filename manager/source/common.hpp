@@ -241,18 +241,29 @@ inline std::string seriesFolder(u8 series) {
 }
 
 /// What emuiibo's amiibo.json "id" holds, from the database id
+// format: the id's last byte. 2 for almost all figures, 3 for the larger figures of Kirby Air Riders
+// (series 0x1E), which games treat differently (extended save area, variant + 0x20 in ModelInfo).
 struct ModelIds {
-    unsigned gcid, variant, type, number, series;
+    unsigned gcid, variant, type, number, series, format = 2;
 };
 inline ModelIds modelOf(u64 id) {
     const u32 head = (u32)(id >> 32), tail = (u32)id;
-    return {(head >> 24) | (((head >> 16) & 0xff) << 8), (head >> 8) & 0xff, head & 0xff, tail >> 16, (tail >> 8) & 0xff};
+    return {(head >> 24) | (((head >> 16) & 0xff) << 8), (head >> 8) & 0xff, head & 0xff, tail >> 16, (tail >> 8) & 0xff,
+            (tail & 0xff) == 0x03 ? 3u : 2u};
 }
 inline u64 idOf(const ModelIds& m) {
     const u32 head = ((m.gcid & 0xff) << 24) | (((m.gcid >> 8) & 0xff) << 16) | ((m.variant & 0xff) << 8) | (m.type & 0xff);
-    const u32 tail = ((m.number & 0xffff) << 16) | ((m.series & 0xff) << 8) | 0x02;
+    const u32 tail = ((m.number & 0xffff) << 16) | ((m.series & 0xff) << 8) | (m.format == 3 ? 0x03 : 0x02);
     return ((u64)head << 32) | tail;
 }
+/// The format of an amiibo.json: our "nx2_format", else by series (every Kirby Air Riders figure is format 3)
+inline unsigned formatOf(long jsonFormat, unsigned series) {
+    return jsonFormat == 3 || (jsonFormat < 0 && series == 0x1E) ? 3u : 2u;
+}
+
+/// The owner's Mii, copied from a registered real figure on a scan; the overlay gives it to virtual
+/// figures without a Mii of their own, so games that need an owner (Kirby Air Riders) accept them
+inline constexpr const char* kOwnerMii = "sdmc:/config/nx2-amiibo/owner-mii.bin";
 
 /// Writes one virtual amiibo in emuiibo's format; returns its folder, or "" on failure
 struct AmiiboFiles {
@@ -300,6 +311,7 @@ inline std::string writeAmiibo(const AmiiboFiles& a) {
     json += "  \"last_write_date\": " + dateJson(a.last) + ",\n";
     json += "  \"mii_charinfo_file\": \"mii-charinfo.bin\",\n";
     json += "  \"name\": " + jsonEsc(a.name) + ",\n";
+    if (m.format == 3) json += "  \"nx2_format\": 3,\n";   // Kirby Air Riders figure (emuiibo ignores it)
     json += "  \"uuid\": " + uuid + ",\n";
     json += "  \"use_random_uuid\": false,\n";
     json += "  \"version\": " + std::to_string(a.version) + ",\n";
@@ -357,7 +369,7 @@ inline bool loadOwned(const std::string& rel, Owned& o) {
     if (g < 0 || v < 0 || t < 0 || n < 0 || s < 0) return false;
     o.dir = dir;
     o.rel = rel;
-    o.id = idOf({(unsigned)g, (unsigned)v, (unsigned)t, (unsigned)n, (unsigned)s});
+    o.id = idOf({(unsigned)g, (unsigned)v, (unsigned)t, (unsigned)n, (unsigned)s, formatOf(jsonNum(j, "nx2_format"), (unsigned)s)});
     const size_t slash = rel.rfind('/');
     o.group = slash == std::string::npos ? "" : rel.substr(0, slash);
     o.name = jsonStr(j, "name");

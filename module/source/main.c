@@ -101,7 +101,8 @@ enum {
     F_Initialize, F_Finalize, F_ListDevices, F_StartDetection, F_StopDetection, F_GetDeviceState,
     F_Mount3, F_Mount2, F_Unmount, F_GetModelInfo, F_GetTagInfo, F_GetCommonInfo,
     F_AttachActivate, F_AttachDeactivate, F_GetNpadId, F_GetRegisterInfo, F_OpenArea, F_GetArea,
-    F_SetArea, F_Flush, F_CreateArea, F_RecreateArea, F_Count
+    F_SetArea, F_Flush, F_CreateArea, F_RecreateArea,
+    F_InitExt, F_ExtInfo, F_GetExt, F_SetExt, F_Count
 };
 static Fn s_real[F_Count];
 
@@ -221,6 +222,15 @@ static void startThread(void) {
 static u64 hInitialize(void) {
     g_block.calls[NX2C_Initialize]++;
     const u64 r = s_real[F_Initialize](0, 0, 0, 0);
+    setStatus(NX2AMIIBO_INITIALIZED, true);
+    startThread();
+    return r;
+}
+
+/// The variant a game uses for figures with an extended area (Kirby Air Riders): same as Initialize
+static u64 hInitializeExt(void) {
+    g_block.calls[NX2C_Initialize]++;
+    const u64 r = s_real[F_InitExt](0, 0, 0, 0);
     setStatus(NX2AMIIBO_INITIALIZED, true);
     startThread();
     return r;
@@ -511,6 +521,49 @@ static u32 createArea(const DeviceHandle* h, const CreateInfo* ci, bool recreate
     return (u32)s_real[recreate ? F_RecreateArea : F_CreateArea]((u64)h, (u64)ci, 0, 0);
 }
 static u32 hCreateArea(const DeviceHandle* h, const CreateInfo* ci) { return createArea(h, ci, false); }
+
+// Extended application area: format 3 figures (Kirby Air Riders) have 0x60 more bytes next to the
+// normal area, reached while the normal one is open; saved with Flush like it.
+#define EXT_SIZE 0x60u
+static bool isFormat3(void) { return g_block.format == 3; }
+
+/// nn::nfp::ExtendedApplicationAreaInfo: only its first word (the size) is known; nothing else is written
+static u32 hExtInfo(u8* out, const DeviceHandle* h) {
+    g_block.ext_calls++;
+    if (virtualFor(h)) {
+        if (!s_mounted || !s_areaOpen) return ResultNeedRestart;
+        if (out) *(u32*)out = isFormat3() ? EXT_SIZE : 0;
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_ExtInfo]((u64)out, (u64)h, 0, 0);
+}
+
+static u32 hGetExt(u8* buf, u64* outSize, const DeviceHandle* h, u64 size) {
+    g_block.ext_calls++;
+    if (virtualFor(h)) {
+        if (!s_mounted || !s_areaOpen) return ResultNeedRestart;
+        const u64 n = !isFormat3() ? 0 : size < EXT_SIZE ? size : EXT_SIZE;
+        for (u64 k = 0; k < n; k++) buf[k] = g_block.extended[k];
+        if (outSize) *outSize = n;
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_GetExt]((u64)buf, (u64)outSize, (u64)h, size);
+}
+
+static u32 hSetExt(const DeviceHandle* h, const u8* data, u64 size) {
+    g_block.ext_calls++;
+    if (virtualFor(h)) {
+        if (!s_mounted || !s_areaOpen || !isFormat3() || !data) return ResultNeedRestart;
+        const u64 n = size < EXT_SIZE ? size : EXT_SIZE;
+        for (u64 k = 0; k < EXT_SIZE; k++) g_block.extended[k] = k < n ? data[k] : 0;
+        g_block.ext_exists = 1;   // saved with the next Flush (area_dirty_seq)
+        return 0;
+    }
+    if (isFake(h)) return ResultDeviceNotFound;
+    return (u32)s_real[F_SetExt]((u64)h, (u64)data, size, 0);
+}
 static u32 hRecreateArea(const DeviceHandle* h, const CreateInfo* ci) { return createArea(h, ci, true); }
 
 // ---------------------------------------------------------------- install
@@ -539,6 +592,10 @@ static const HookDef kHooks[] = {
     {"_ZN2nn3nfp5FlushERKNS0_12DeviceHandleE", F_Flush, (const void*)hFlush},
     {"_ZN2nn3nfp21CreateApplicationAreaERKNS0_12DeviceHandleERKNS0_25ApplicationAreaCreateInfoE", F_CreateArea, (const void*)hCreateArea},
     {"_ZN2nn3nfp23RecreateApplicationAreaERKNS0_12DeviceHandleERKNS0_25ApplicationAreaCreateInfoE", F_RecreateArea, (const void*)hRecreateArea},
+    {"_ZN2nn3nfp37InitializeWithExtendedApplicationAreaEv", F_InitExt, (const void*)hInitializeExt},
+    {"_ZN2nn3nfp30GetExtendedApplicationAreaInfoEPNS0_27ExtendedApplicationAreaInfoERKNS0_12DeviceHandleE", F_ExtInfo, (const void*)hExtInfo},
+    {"_ZN2nn3nfp26GetExtendedApplicationAreaEPvPmRKNS0_12DeviceHandleEm", F_GetExt, (const void*)hGetExt},
+    {"_ZN2nn3nfp26SetExtendedApplicationAreaERKNS0_12DeviceHandleEPKvm", F_SetExt, (const void*)hSetExt},
 };
 
 /// How many modules other than this one have an import slot for name

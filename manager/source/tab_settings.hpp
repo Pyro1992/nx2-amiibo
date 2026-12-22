@@ -302,8 +302,8 @@ inline std::string statusText() {
     }
 }
 
-constexpr int kItems = 7;
-constexpr int kPitch = 58;   // row pitch: seven rows above the status lines
+constexpr int kItems = 8;
+constexpr int kPitch = 51;   // row pitch: eight rows above the status lines
 
 inline void drawPage() {
     drawHeader(L("Einstellungen", "Settings"));
@@ -325,6 +325,8 @@ inline void drawPage() {
         {L("Updates (GitHub)", "Updates (GitHub)"), up, (Up)g_up.load() == Up::Newer ? cYellow : cText},
         {L("Bilder neu laden (volle Größe)", "Reload pictures (full size)"), "", cText},
         {L("Experte: FPS-Zähler im Modul (Switch 1)", "Expert: FPS counter in the module (Switch 1)"), app::g_fpsModule ? L("An", "On") : L("Aus", "Off"), app::g_fpsModule ? cYellow : cGrey},
+        {L("Besitzer für virtuelle amiibo (Mii)", "Owner for virtual amiibo (Mii)"),
+         exists(kOwnerMii) ? L("Übernommen", "Copied") : L("Keiner", "None"), exists(kOwnerMii) ? cGreen : cGrey},
         {L("App beenden", "Exit the app"), "", cText},
     };
     for (int i = 0; i < kItems; i++) {
@@ -414,6 +416,22 @@ inline void input(u64 down, u64 step) {
             const int n = games::switchFpsBuild([] { drawPage(); });
             toast(std::string(app::g_fpsModule ? L("FPS-Zähler an", "FPS counter on") : L("FPS-Zähler aus", "FPS counter off")) +
                   (n ? ", " + std::to_string(n) + L(" Spiele umgestellt", " games switched") : ""));
+            break;
+        }
+        case 6: {
+            if (!exists(kOwnerMii)) {
+                choose(L("Kein Besitzer übernommen", "No owner copied"),
+                       {L("Scanne im Tab Scannen ein echtes amiibo, das in den amiibo-Einstellungen der Konsole registriert ist.", "Scan a real amiibo in the Scan tab that is registered in the console's amiibo settings."),
+                        L("Sein Mii wird dann der Besitzer aller virtuellen amiibo ohne eigenes Mii.", "Its Mii then becomes the owner of every virtual amiibo without a Mii of its own."),
+                        L("Spiele wie Kirby Air Riders verlangen einen Besitzer.", "Games like Kirby Air Riders need an owner.")},
+                       {L("OK", "OK")}, [] { drawPage(); });
+                break;
+            }
+            const int c = choose(L("Besitzer entfernen?", "Remove the owner?"),
+                                 {L("Virtuelle amiibo ohne eigenes Mii gelten dann wieder als nicht registriert.", "Virtual amiibo without a Mii of their own then count as unregistered again."),
+                                  L("Der nächste Scan eines registrierten amiibo übernimmt einen neuen.", "The next scan of a registered amiibo copies a new one.")},
+                                 {L("Entfernen", "Remove"), L("Abbrechen", "Cancel")}, [] { drawPage(); });
+            if (c == 0 && remove(kOwnerMii) == 0) toast(L("Besitzer entfernt", "Owner removed"));
             break;
         }
         default: g_quit = true; break;

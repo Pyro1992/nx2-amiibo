@@ -86,8 +86,12 @@ inline std::string readAndSave(Scanned& out) {
     if (std::memcmp(g_lastUid, tag.uid.uid, 10) == 0) return L("Dieses amiibo wurde gerade schon gespeichert", "This amiibo was just saved already");
 
     const u8* c = model.character_id;
-    const u64 id = ((u64)(((u32)c[0] << 24) | ((u32)c[1] << 16) | ((u32)c[2] << 8) | model.nfp_type) << 32) |
-                   (((u32)model.numbering_id << 16) | ((u32)model.series_id << 8) | 0x02);
+    // A format 3 figure (Kirby Air Riders) reports its variant + 0x20; the database id has the plain
+    // variant and ends in 03
+    const bool f3 = model.series_id == 0x1E && (c[2] & 0x20);
+    const u8 variant = f3 ? (u8)(c[2] & ~0x20) : c[2];
+    const u64 id = ((u64)(((u32)c[0] << 24) | ((u32)c[1] << 16) | ((u32)variant << 8) | model.nfp_type) << 32) |
+                   (((u32)model.numbering_id << 16) | ((u32)model.series_id << 8) | (f3 || model.series_id == 0x1E ? 0x03 : 0x02));
     const char* fig = dbName(id);
     char fallback[48];
     std::snprintf(fallback, sizeof(fallback), "amiibo %016llX", (unsigned long long)id);
@@ -108,6 +112,12 @@ inline std::string readAndSave(Scanned& out) {
     if (hasReg) {
         f.mii = &reg.mii;
         f.miiSize = sizeof(reg.mii);
+        // the first registered figure scanned becomes the owner of the virtual ones without a Mii
+        if (!exists(kOwnerMii)) {
+            mkdir("sdmc:/config", 0777);
+            mkdir("sdmc:/config/nx2-amiibo", 0777);
+            writeAll(kOwnerMii, &reg.mii, sizeof(reg.mii));
+        }
     }
     if (areaSize && access) {
         f.area = area;
