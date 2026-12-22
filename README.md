@@ -50,10 +50,11 @@ console language, or set it in the app).
 
 ### Note
 
-The amiibo database (names and series of ~930 amiibo, from
-[AmiiboAPI](https://github.com/N3evin/AmiiboAPI)) is built into the app, so creating
+The amiibo database (names and series of ~950 amiibo, from
+[amiiboapi.org](https://www.amiiboapi.org)) is built into the app, so creating
 amiibo works **without internet**. Internet is only used for the pictures (downloaded
-from the AmiiboAPI repository into `sdmc:/emuiibo/.images/`) and for app updates.
+from the AmiiboAPI repository into `sdmc:/emuiibo/.images/`), for updating the database
+(Settings) and for app updates.
 
 The app does **not** create amiibo `.bin` dumps and contains nothing from Nintendo: no
 keys, no data. It only writes the `amiibo.json` files (plus Mii and save data for scanned
@@ -99,8 +100,9 @@ L / R switch tabs, **+** opens the settings.
   series (ZL / ZR), with details (series, UID, save data, owner Mii) and delete.
   **A opens the showcase:** the figure big on a lit pedestal. Turn it with the right stick
   or by tilting the controller, zoom (ZL / ZR), move it, or flip it (X) to see its details.
-- **Generator:** all ~930 amiibo of the [AmiiboAPI](https://github.com/N3evin/AmiiboAPI)
-  database with pictures. Pick them (A, or Y for a whole series) and create them (X).
+- **Generator:** all ~950 amiibo of the [amiiboapi.org](https://www.amiiboapi.org)
+  database with pictures, including the Kirby Air Riders figures (the newer, larger format
+  with the extended save area). Pick them (A, or Y for a whole series) and create them (X).
   Created amiibo get a random tag UID.
 - **Scan:** reads real amiibo with the controller's NFC reader and keeps them, with the
   owner's Mii and the game's save data on the figure.
@@ -111,7 +113,10 @@ L / R switch tabs, **+** opens the settings.
   when you take the module out.
 - **Settings:** language, internet (pictures + updates), update check at start, updates
   from this repository's releases, reload pictures, **expert: FPS counter in the module**,
-  exit.
+  the **owner Mii** of virtual amiibo (one of the console's Miis; games like Kirby Air
+  Riders need a registered owner, and the app takes the console's first Mii by itself),
+  an FPS display, **update the amiibo database** from amiiboapi.org (newer figures without
+  a new app version), exit.
 
 ## The overlay
 
@@ -181,6 +186,8 @@ it off again.
 | `sdmc:/kaihen/contents/<title id>/exefs/subsdk8` | the game module of a game |
 | `sdmc:/kaihen/contents/<title id>/nx2amiibo.txt` | which slot the module uses and which original it replaced |
 | `sdmc:/config/nx2-amiibo/settings.ini` | the settings |
+| `sdmc:/config/nx2-amiibo/owner-mii.bin` | the owner Mii of virtual amiibo without a Mii of their own |
+| `sdmc:/config/nx2-amiibo/amiibo_db.tsv` | the updated amiibo database (Settings), merged over the built-in one |
 
 ## Updates
 
@@ -229,7 +236,8 @@ If you cloned without `--recurse-submodules`: `git submodule update --init`.
 - Overlay: [libultrahand](https://github.com/ppkantorski/Ultrahand-Overlay) (ppkantorski,
   GPL-2.0).
 - amiibo names, series and pictures: [AmiiboAPI](https://github.com/N3evin/AmiiboAPI)
-  (N3evin, MIT); the list of games that read amiibo from amiiboapi.org.
+  (N3evin, MIT) and its continuation at [amiiboapi.org](https://www.amiiboapi.org)
+  (8bitDream); the list of games that read amiibo from amiiboapi.org.
 - Folder format: [emuiibo](https://github.com/XorTroll/emuiibo) (XorTroll).
 - [stb_image, stb_image_write, stb_image_resize](https://github.com/nothings/stb) (public domain).
 
