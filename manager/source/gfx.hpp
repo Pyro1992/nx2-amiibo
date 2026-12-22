@@ -16,11 +16,7 @@
 #include <map>
 #include <string>
 #include <vector>
-#include <atomic>
-#include <condition_variable>
 #include <functional>
-#include <mutex>
-#include <thread>
 
 namespace gfx {
 
@@ -45,60 +41,74 @@ inline void pace() {
 
 /// Runs fn(y0, y1) over [Y0, Y1] split into bands on the app's CPU cores (persistent helper threads, the
 /// calling thread takes a band too). Bands must not depend on each other (each writes only its own rows).
+/// libounce's own threads and locks (std::thread aborted the app on the console); if a helper cannot be made,
+/// everything runs on the calling thread.
 class Rows {
 public:
     void run(int Y0, int Y1, const std::function<void(int, int)>& fn) {
         if (Y1 < Y0) return;
         start();
-        const int n = m_workers + 1;
         const int rows = Y1 - Y0 + 1;
-        if (n == 1 || rows < 64) { fn(Y0, Y1); return; }
-        {
-            std::lock_guard<std::mutex> l(m_mutex);
-            m_fn = &fn, m_y0 = Y0, m_rows = rows, m_parts = n, m_pending = m_workers;
-            m_gen++;
-        }
-        m_go.notify_all();
+        if (m_workers == 0 || rows < 64) { fn(Y0, Y1); return; }
+        mutexLock(&m_mutex);
+        m_fn = &fn, m_y0 = Y0, m_rows = rows, m_parts = m_workers + 1, m_pending = m_workers;
+        m_gen++;
+        condvarWakeAll(&m_go);
+        mutexUnlock(&m_mutex);
         band(0, fn);   // band 0 here
-        std::unique_lock<std::mutex> l(m_mutex);
-        m_done.wait(l, [this] { return m_pending == 0; });
+        mutexLock(&m_mutex);
+        while (m_pending != 0) condvarWait(&m_done, &m_mutex);
         m_fn = nullptr;
+        mutexUnlock(&m_mutex);
     }
 
 private:
+    struct Worker { Rows* self; int part; Thread thread; };
     void band(int part, const std::function<void(int, int)>& fn) {
         // interleaved bands of 16 rows: the card and glows sit in the middle, an even split by halves would not be
-        const int rows = m_rows, parts = m_parts;
-        for (int b = part * 16; b < rows; b += parts * 16) fn(m_y0 + b, m_y0 + std::min(rows, b + 16) - 1);
+        for (int b = part * 16; b < m_rows; b += m_parts * 16) fn(m_y0 + b, m_y0 + std::min(m_rows, b + 16) - 1);
+    }
+    static void entry(void* arg) {
+        Worker* w = static_cast<Worker*>(arg);
+        Rows* r = w->self;
+        u64 seen = 0;
+        for (;;) {
+            mutexLock(&r->m_mutex);
+            while (r->m_gen == seen) condvarWait(&r->m_go, &r->m_mutex);
+            seen = r->m_gen;
+            const std::function<void(int, int)>* fn = r->m_fn;
+            mutexUnlock(&r->m_mutex);
+            if (fn) r->band(w->part, *fn);
+            mutexLock(&r->m_mutex);
+            if (--r->m_pending == 0) condvarWakeOne(&r->m_done);
+            mutexUnlock(&r->m_mutex);
+        }
     }
     void start() {
         if (m_started) return;
         m_started = true;
+        mutexInit(&m_mutex);
+        condvarInit(&m_go);
+        condvarInit(&m_done);
         u64 mask = 0;
-        svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
-        const int cores = __builtin_popcountll(mask);
-        m_workers = std::clamp(cores - 1, 0, 3);
-        for (int i = 0; i < m_workers; i++)
-            std::thread([this, i] {
-                u64 seen = 0;
-                for (;;) {
-                    const std::function<void(int, int)>* fn;
-                    {
-                        std::unique_lock<std::mutex> l(m_mutex);
-                        m_go.wait(l, [&] { return m_gen != seen; });
-                        seen = m_gen;
-                        fn = m_fn;
-                    }
-                    if (fn) band(i + 1, *fn);
-                    std::lock_guard<std::mutex> l(m_mutex);
-                    if (--m_pending == 0) m_done.notify_one();
-                }
-            }).detach();
+        if (R_FAILED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) return;
+        s32 prio = 0x2C;
+        svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+        const int self = (int)svcGetCurrentProcessorNumber();
+        for (int core = 0; core < 64 && m_workers < 3; core++) {
+            if (!(mask & (1ull << core)) || core == self) continue;
+            Worker& w = m_pool[m_workers];
+            w.self = this, w.part = m_workers + 1;
+            if (R_FAILED(threadCreate(&w.thread, entry, &w, nullptr, 0x10000, prio, core))) break;
+            if (R_FAILED(threadStart(&w.thread))) { threadClose(&w.thread); break; }
+            m_workers++;
+        }
     }
     bool m_started = false;
     int m_workers = 0;
-    std::mutex m_mutex;
-    std::condition_variable m_go, m_done;
+    Worker m_pool[3]{};
+    Mutex m_mutex;
+    CondVar m_go, m_done;
     u64 m_gen = 0;
     const std::function<void(int, int)>* m_fn = nullptr;
     int m_y0 = 0, m_rows = 0, m_parts = 1, m_pending = 0;
