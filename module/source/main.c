@@ -121,7 +121,6 @@ static bool s_realActOk[MAX_DEV], s_realDeactOk[MAX_DEV];
 static volatile bool s_detecting[MAX_DEV];
 static volatile bool s_tagOn;             // virtual tag on the reader
 static volatile bool s_mounted;
-static volatile bool s_wrote;            // the game wrote to the tag since it was placed (format 3: lifted after)
 static volatile u64 s_removeAt;           // tick: take the tag off (after the game read it)
 static volatile int s_removedDev = -1;     // the virtual tag was lifted off this reader: "removed"
 
@@ -160,7 +159,6 @@ static void tagOn(void) {
     s_tagOn = true;
     s_mounted = false;
     s_removeAt = 0;
-    s_wrote = false;
     setStatus(NX2AMIIBO_TAG_ON, true);
     g_block.calls[NX2C_Activated]++;
     signal(s_gameAct[d]);
@@ -286,8 +284,6 @@ static u32 hAttachEvent(int which, void* ev, const DeviceHandle* h) {
 static u32 hAttachActivate(void* ev, const DeviceHandle* h) { return hAttachEvent(0, ev, h); }
 static u32 hAttachDeactivate(void* ev, const DeviceHandle* h) { return hAttachEvent(1, ev, h); }
 
-static bool isFormat3(void);
-
 static u32 hStartDetection(const DeviceHandle* h) {
     g_block.calls[NX2C_StartDetection]++;
     const int i = devIndex(h);
@@ -320,10 +316,7 @@ static u32 hStopDetection(const DeviceHandle* h) {
             // one that stays is shown again at the next StartDetection.
             s_mounted = false;
             setStatus(NX2AMIIBO_MOUNTED, false);
-            // Format 3 (Kirby Air Riders) stays: the game stops detection to start it again ("FIG speichern",
-            // or after its first write); a lift planned after a write is called off for that.
-            if (isFormat3()) s_removeAt = 0;
-            else if (!g_block.keep) tagOff();   // format 3 (Kirby Air Riders): stays for "FIG speichern"
+            if (!g_block.keep) tagOff();
             rc = 0;
         }
     }
@@ -379,12 +372,8 @@ static u32 hUnmount(const DeviceHandle* h) {
     if (virtualFor(h)) {
         s_mounted = false;
         setStatus(NX2AMIIBO_MOUNTED, false);
-        // a tap: lifted 1.5 s after the game is done with it. Format 3 figures (Kirby Air Riders) stay placed:
-        // the game reads them first and writes when its amiibo menu closes, and would ask to place them again.
-        // After a write it is lifted too: the game waits for that ("Schreibvorgang abgeschlossen").
-        // (format 3: only once written, and called off if the game stops detection meanwhile)
-        if (!isFormat3()) s_removeAt = armGetSystemTick() + armGetSystemTickFreq() * 3 / 2;
-        else if (s_wrote) s_removeAt = armGetSystemTick() + armGetSystemTickFreq() * 3;
+        // a tap: lifted 1.5 s after the game is done with it
+        s_removeAt = armGetSystemTick() + armGetSystemTickFreq() * 3 / 2;
         return 0;
     }
     if (isFake(h)) return ResultDeviceNotFound;
@@ -505,7 +494,6 @@ static u32 hFlush(const DeviceHandle* h) {
         if (!s_mounted) return ResultNeedRestart;
         g_block.write_counter++;
         g_block.area_dirty_seq++;   // the overlay saves it to the SD card
-        s_wrote = true;
         return 0;
     }
     if (isFake(h)) return ResultDeviceNotFound;
