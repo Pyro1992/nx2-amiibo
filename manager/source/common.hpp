@@ -536,10 +536,18 @@ private:
         return s * n;
     }
 
+    // amiiboapi.org's pictures (8bitDream's AmiiboAPI, which has the newer figures), N3evin's original as the fallback
     bool fetch(u64 id) {
-        char url[160];
-        std::snprintf(url, sizeof(url), "https://raw.githubusercontent.com/N3evin/AmiiboAPI/master/images/icon_%08x-%08x.png",
-                      (unsigned)(id >> 32), (unsigned)id);
+        static const char* const kHosts[] = {"8bitDream", "N3evin"};
+        for (const char* host : kHosts)
+            if (fetchFrom(host, id)) return true;
+        return false;
+    }
+
+    bool fetchFrom(const char* host, u64 id) {
+        char url[192];
+        std::snprintf(url, sizeof(url), "https://raw.githubusercontent.com/%s/AmiiboAPI/master/images/icon_%08x-%08x.png",
+                      host, (unsigned)(id >> 32), (unsigned)id);
         std::vector<u8> data;
         CURL* c = curl_easy_init();
         if (!c) return false;
