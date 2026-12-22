@@ -78,6 +78,7 @@ int main(int argc, char** argv) {
     scanOwned();
     enterTab(0);
     settings::firstStartQuestion([] { drawTab(); });
+    settings::whatsNew([] { drawTab(); });   // once after an update
     if (settings::g_online && settings::g_autoCheck) settings::checkInBackground();
 
     while (appletMainLoop()) {

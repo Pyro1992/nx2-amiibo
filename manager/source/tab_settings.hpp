@@ -13,6 +13,8 @@ namespace app::settings {
 
 constexpr const char* kRepo = "Pyro1992/nx2-amiibo";
 constexpr const char* kCfgDir = "sdmc:/config/nx2-amiibo";
+inline std::string g_seenVersion;   // the version whose changes were shown (settings.ini seen_version)
+inline bool g_hadSettings = false;  // settings.ini existed at start (an update, not a fresh install)
 constexpr const char* kCfg = "sdmc:/config/nx2-amiibo/settings.ini";
 constexpr const char* kOvl = "sdmc:/switch/.overlays/nx2-amiibo.ovl";
 
@@ -42,7 +44,9 @@ inline void load() {
         if (k == "online_asked") g_onlineAsked = atoi(v.c_str()) != 0;
         if (k == "fps_module") app::g_fpsModule = atoi(v.c_str()) != 0;
         if (k == "show_fps") g_r.showFps = atoi(v.c_str()) != 0;
+        if (k == "seen_version") g_seenVersion = v;
     }
+    g_hadSettings = !t.empty();
     applyLanguage();
 }
 
@@ -52,7 +56,43 @@ inline void save() {
     writeText(kCfg, "language=" + std::to_string(g_langSetting) + "\nupdate_check=" + std::to_string(g_autoCheck ? 1 : 0) +
                         "\nonline=" + std::to_string(g_online ? 1 : 0) + "\nonline_asked=" + std::to_string(g_onlineAsked ? 1 : 0) +
                         "\nfps_module=" + std::to_string(app::g_fpsModule ? 1 : 0) +
-                        "\nshow_fps=" + std::to_string(g_r.showFps ? 1 : 0) + "\n");
+                        "\nshow_fps=" + std::to_string(g_r.showFps ? 1 : 0) +
+                        "\nseen_version=" + g_seenVersion + "\n");
+}
+
+/// The changes of a version, shown once at the first start after an update
+struct Changes { const char* version; std::vector<std::pair<const char*, const char*>> lines; };
+inline const std::vector<Changes>& changeLog() {
+    static const std::vector<Changes> log = {
+        {"1.1.0", {
+            {"Kirby-Air-Riders-Figuren im Generator; das Spiel liest und speichert sie (zum Speichern das amiibo erneut auflegen).",
+             "Kirby Air Riders figures in the generator; the game reads and saves them (place the amiibo again to save)."},
+            {"Besitzer-Mii: virtuelle amiibo bekommen den ersten Mii der Konsole, wählbar in den Einstellungen.",
+             "Owner Mii: virtual amiibo get the console's first Mii, to be chosen in the settings."},
+            {"Einstellungen: amiibo-Datenbank aktualisieren (amiiboapi.org) und FPS-Anzeige.",
+             "Settings: update the amiibo database (amiiboapi.org) and an FPS display."},
+            {"Vitrine flüssig (~60 fps), Bilder der neuesten Figuren.",
+             "Smooth showcase (~60 fps), pictures of the newest figures."},
+            {"Nach dem Update: im Tab Spiele Y drücken, um das Modul in den Spielen zu aktualisieren.",
+             "After the update: press Y in the Games tab to update the module in your games."}}},
+    };
+    return log;
+}
+
+/// Once after an update (not on a fresh install): what changed in this version
+template <class Redraw>
+void whatsNew(Redraw redraw) {
+    if (g_seenVersion == APP_VERSION) return;
+    const bool show = g_hadSettings;
+    g_seenVersion = APP_VERSION;
+    save();
+    if (!show) return;
+    for (const Changes& c : changeLog()) {
+        if (std::strcmp(c.version, APP_VERSION) != 0) continue;
+        std::vector<std::string> lines;
+        for (const auto& l : c.lines) lines.push_back(std::string("- ") + L(l.first, l.second));
+        choose(std::string(L("Neu in Version ", "New in version ")) + APP_VERSION, lines, {L("OK", "OK")}, redraw);
+    }
 }
 
 // ---------------------------------------------------------------- updates
