@@ -238,6 +238,9 @@ If you cloned without `--recurse-submodules`: `git submodule update --init`.
 - amiibo names, series and pictures: [AmiiboAPI](https://github.com/N3evin/AmiiboAPI)
   (N3evin, MIT) and its continuation at [amiiboapi.org](https://www.amiiboapi.org)
   (8bitDream); the list of games that read amiibo from amiiboapi.org.
+- Kirby Air Riders (format 3) figures: [kaiibo](https://github.com/WolfThatMoos/kaiibo)
+  (WolfThatMoos, GPL-2.0) found that these figures report their model variant + 0x20 and use a
+  0x60-byte extended application area; NX2 Amiibo's implementation is its own code.
 - Folder format: [emuiibo](https://github.com/XorTroll/emuiibo) (XorTroll).
 - [stb_image, stb_image_write, stb_image_resize](https://github.com/nothings/stb) (public domain).
 
