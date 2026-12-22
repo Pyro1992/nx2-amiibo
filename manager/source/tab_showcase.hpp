@@ -75,25 +75,42 @@ inline uint8_t ch(uint32_t c, int s) { return (c >> s) & 0xff; }
 inline void ellipse(float lcx, float lcy, float lrx, float lry, uint32_t c, float soft = 1.5f, int alphaMax = 255) {
     const float cx = lcx * gfx::S, cy = lcy * gfx::S, rx = lrx * gfx::S, ry = lry * gfx::S;
     const int x0 = (int)(cx - rx - soft), x1 = (int)(cx + rx + soft), y0 = (int)(cy - ry - soft), y1 = (int)(cy + ry + soft);
-    for (int y = y0; y <= y1; y++)
-        for (int x = x0; x <= x1; x++) {
-            const float dx = (x + 0.5f - cx) / rx, dy = (y + 0.5f - cy) / ry;
-            const float d = (std::sqrt(dx * dx + dy * dy) - 1.0f) * std::min(rx, ry);   // ~pixels outside the edge
-            if (d >= soft) continue;
-            const float a = d <= -soft ? 1.0f : 0.5f - d / (2 * soft);
-            g_r.blendP(x, y, c, (int)(a * alphaMax));
+    const float irx = 1.0f / rx, iry = 1.0f / ry, m = std::min(rx, ry);
+    gfx::g_rows.run(std::max(0, y0), std::min(gfx::PH - 1, y1), [&](int ya, int yb) {
+        for (int y = ya; y <= yb; y++) {
+            const float dy = (y + 0.5f - cy) * iry;
+            for (int x = x0; x <= x1; x++) {
+                const float dx = (x + 0.5f - cx) * irx;
+                const float d = (std::sqrt(dx * dx + dy * dy) - 1.0f) * m;   // ~pixels outside the edge
+                if (d >= soft) continue;
+                const float a = d <= -soft ? 1.0f : 0.5f - d / (2 * soft);
+                g_r.blendP(x, y, c, (int)(a * alphaMax));
+            }
         }
+    });
 }
 
 /// Radial glow: alpha falls off with the square of the distance (layout units in)
 inline void glow(float lcx, float lcy, float lrx, float lry, uint32_t c, int alphaMax) {
     const float cx = lcx * gfx::S, cy = lcy * gfx::S, rx = lrx * gfx::S, ry = lry * gfx::S;
-    for (int y = (int)(cy - ry); y <= (int)(cy + ry); y++)
-        for (int x = (int)(cx - rx); x <= (int)(cx + rx); x++) {
-            const float dx = (x - cx) / rx, dy = (y - cy) / ry, d = dx * dx + dy * dy;
-            if (d >= 1) continue;
-            g_r.blendP(x, y, c, (int)((1 - d) * (1 - d) * alphaMax));
+    if (alphaMax <= 0 || rx < 0.5f || ry < 0.5f) return;
+    const float irx = 1.0f / rx, iry = 1.0f / ry;
+    const auto rows = [&](int ya, int yb) {
+        for (int y = ya; y <= yb; y++) {
+            const float dy = (y - cy) * iry, dy2 = dy * dy;
+            if (dy2 >= 1) continue;
+            // only the span of x inside the ellipse on this row
+            const float half = rx * std::sqrt(1 - dy2);
+            for (int x = (int)(cx - half); x <= (int)(cx + half); x++) {
+                const float dx = (x - cx) * irx, d = dx * dx + dy2;
+                if (d >= 1) continue;
+                g_r.blendP(x, y, c, (int)((1 - d) * (1 - d) * alphaMax));
+            }
         }
+    };
+    const int y0 = std::max(0, (int)(cy - ry)), y1 = std::min(gfx::PH - 1, (int)(cy + ry));
+    if (rx * ry < 2000) rows(y0, y1);   // small (motes): not worth the threads
+    else gfx::g_rows.run(y0, y1, rows);
 }
 
 // ---------------------------------------------------------------- the card in 3D
@@ -137,27 +154,41 @@ inline void card3d(const gfx::Image& front, const gfx::Image* back, float lpx, f
     const float shade = 0.72f + 0.28f * facing;
     const float glarePos = std::sin(yaw) * 0.9f + sb * 0.7f;
     uint32_t* buf = g_r.buffer().data();
-    for (int y = Y0; y <= Y1; y++) {
+    // glare = exp(-gd^2 * 18) * 90 * facing, from a table over gd in [-2, 2] (exp per pixel was a big part of the frame)
+    static float glareTab[513];
+    static float glareFacing = -1;
+    if (glareFacing != facing) {
+        for (int i = 0; i <= 512; i++) {
+            const float gd = (i - 256) / 128.0f;
+            glareTab[i] = std::exp(-gd * gd * 18.0f) * 90.0f * facing;
+        }
+        glareFacing = facing;
+    }
+    const float iw = 1.0f / w, ih = 1.0f / h;
+    gfx::g_rows.run(Y0, Y1, [&](int ya, int yb) {
+    for (int y = ya; y <= yb; y++) {
         float U = I[0][0] * X0 + I[0][1] * y + I[0][2];
         float V = I[1][0] * X0 + I[1][1] * y + I[1][2];
         float Wd = I[2][0] * X0 + I[2][1] * y + I[2][2];
         for (int x = X0; x <= X1; x++, U += I[0][0], V += I[1][0], Wd += I[2][0]) {
             if (Wd == 0) continue;
-            const float u = U / Wd, v = V / Wd;
+            const float rw = 1.0f / Wd;
+            const float u = U * rw, v = V * rw;
             // soft edge of the card (about one pixel): no stair steps when it is turned
             const float edge = std::min(std::min(u + w / 2, w / 2 - u), std::min(v + h, -v));
             if (edge <= -0.5f) continue;
             const float edgeCov = std::min(1.0f, edge + 0.5f);
-            float fu = (u + w / 2) / w;
+            float fu = (u + w / 2) * iw;
             if (showBack) fu = 1 - fu;   // the back reads the right way round
-            const float fv = (v + h) / h;
+            const float fv = (v + h) * ih;
             float r, gg, bl, al;
             gfx::Renderer::sample(im, std::clamp(fu, 0.0f, 1.0f) * im.w, std::clamp(fv, 0.0f, 1.0f) * im.h, r, gg, bl, al);
             al *= edgeCov;
             if (al < 0.01f) continue;
             // glare: a soft diagonal band
             const float gd = (fu - 0.5f) * 0.8f + (fv - 0.5f) * 0.6f - glarePos;
-            const float gl = std::exp(-gd * gd * 18.0f) * 90.0f * facing;
+            const int gi = (int)(gd * 128.0f + 256.5f);
+            const float gl = gi < 0 || gi > 512 ? 0.0f : glareTab[gi];
             r = std::min(255.0f, r * shade + gl), gg = std::min(255.0f, gg * shade + gl), bl = std::min(255.0f, bl * shade + gl);
             const int A = (int)(al * 255);
             uint32_t& dst = buf[y * gfx::PW + x];
@@ -166,6 +197,7 @@ inline void card3d(const gfx::Image& front, const gfx::Image* back, float lpx, f
                   ((uint32_t)((int)bl * A / 255 + db * (255 - A) / 255) << 16) | 0xff000000u;
         }
     }
+    });
 }
 
 // ---------------------------------------------------------------- set-up

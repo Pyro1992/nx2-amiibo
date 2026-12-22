@@ -343,8 +343,12 @@ inline void drawPage() {
             g_r.text(rows[i].value, x + w - 44 - vw, ry + 10, 18, rows[i].vc);
         }
     }
-    g_r.text(std::string(L("Status: ", "Status: ")) + statusText(), x + 44, y0 + 70 + kItems * kPitch + 4, 16, cDim, w - 88);
-    g_r.text(std::string("github.com/") + kRepo, x + 44, y0 + 70 + kItems * kPitch + 28, 15, cFaint, w - 88);
+    // status left, the repository right, on one line: nine rows leave no room for a second one
+    const std::string repo = std::string("github.com/") + kRepo;
+    const int repoW = g_r.textWidth(repo, 15);
+    const int lineY = y0 + 70 + kItems * kPitch + 2;
+    g_r.text(std::string(L("Status: ", "Status: ")) + statusText(), x + 44, lineY, 16, cDim, w - 88 - repoW - 24);
+    g_r.text(repo, x + w - 44 - repoW, lineY + 1, 15, cFaint);
     drawFooter(std::string(kA) + L(" Ändern / Ausführen   ", " Change / Run   ") + kB + L(" Zurück", " Back"));
 }
 

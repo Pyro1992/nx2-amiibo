@@ -16,6 +16,11 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <thread>
 
 namespace gfx {
 
@@ -37,6 +42,68 @@ inline void pace() {
     last = armGetSystemTick();
     g_frameStart = last;
 }
+
+/// Runs fn(y0, y1) over [Y0, Y1] split into bands on the app's CPU cores (persistent helper threads, the
+/// calling thread takes a band too). Bands must not depend on each other (each writes only its own rows).
+class Rows {
+public:
+    void run(int Y0, int Y1, const std::function<void(int, int)>& fn) {
+        if (Y1 < Y0) return;
+        start();
+        const int n = m_workers + 1;
+        const int rows = Y1 - Y0 + 1;
+        if (n == 1 || rows < 64) { fn(Y0, Y1); return; }
+        {
+            std::lock_guard<std::mutex> l(m_mutex);
+            m_fn = &fn, m_y0 = Y0, m_rows = rows, m_parts = n, m_pending = m_workers;
+            m_gen++;
+        }
+        m_go.notify_all();
+        band(0, fn);   // band 0 here
+        std::unique_lock<std::mutex> l(m_mutex);
+        m_done.wait(l, [this] { return m_pending == 0; });
+        m_fn = nullptr;
+    }
+
+private:
+    void band(int part, const std::function<void(int, int)>& fn) {
+        // interleaved bands of 16 rows: the card and glows sit in the middle, an even split by halves would not be
+        const int rows = m_rows, parts = m_parts;
+        for (int b = part * 16; b < rows; b += parts * 16) fn(m_y0 + b, m_y0 + std::min(rows, b + 16) - 1);
+    }
+    void start() {
+        if (m_started) return;
+        m_started = true;
+        u64 mask = 0;
+        svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+        const int cores = __builtin_popcountll(mask);
+        m_workers = std::clamp(cores - 1, 0, 3);
+        for (int i = 0; i < m_workers; i++)
+            std::thread([this, i] {
+                u64 seen = 0;
+                for (;;) {
+                    const std::function<void(int, int)>* fn;
+                    {
+                        std::unique_lock<std::mutex> l(m_mutex);
+                        m_go.wait(l, [&] { return m_gen != seen; });
+                        seen = m_gen;
+                        fn = m_fn;
+                    }
+                    if (fn) band(i + 1, *fn);
+                    std::lock_guard<std::mutex> l(m_mutex);
+                    if (--m_pending == 0) m_done.notify_one();
+                }
+            }).detach();
+    }
+    bool m_started = false;
+    int m_workers = 0;
+    std::mutex m_mutex;
+    std::condition_variable m_go, m_done;
+    u64 m_gen = 0;
+    const std::function<void(int, int)>* m_fn = nullptr;
+    int m_y0 = 0, m_rows = 0, m_parts = 1, m_pending = 0;
+};
+inline Rows g_rows;
 
 struct Image {
     int w = 0, h = 0;
