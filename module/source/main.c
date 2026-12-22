@@ -367,13 +367,16 @@ static u32 hMount2(const DeviceHandle* h, u32 type) {
     return (u32)s_real[F_Mount2]((u64)h, type, 0, 0);
 }
 
+static bool isFormat3(void);
+
 static u32 hUnmount(const DeviceHandle* h) {
     g_block.calls[NX2C_Unmount]++;
     if (virtualFor(h)) {
         s_mounted = false;
         setStatus(NX2AMIIBO_MOUNTED, false);
-        // a tap: lifted 1.5 s after the game is done with it
-        s_removeAt = armGetSystemTick() + armGetSystemTickFreq() * 3 / 2;
+        // a tap: lifted 1.5 s after the game is done with it. Format 3 figures (Kirby Air Riders) stay placed:
+        // the game reads them first and writes when its amiibo menu closes, and would ask to place them again.
+        if (!isFormat3()) s_removeAt = armGetSystemTick() + armGetSystemTickFreq() * 3 / 2;
         return 0;
     }
     if (isFake(h)) return ResultDeviceNotFound;
