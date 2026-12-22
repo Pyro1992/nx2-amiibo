@@ -41,6 +41,7 @@ inline void load() {
         if (k == "online") g_online = atoi(v.c_str()) != 0;
         if (k == "online_asked") g_onlineAsked = atoi(v.c_str()) != 0;
         if (k == "fps_module") app::g_fpsModule = atoi(v.c_str()) != 0;
+        if (k == "show_fps") g_r.showFps = atoi(v.c_str()) != 0;
     }
     applyLanguage();
 }
@@ -50,7 +51,8 @@ inline void save() {
     mkdir(kCfgDir, 0777);
     writeText(kCfg, "language=" + std::to_string(g_langSetting) + "\nupdate_check=" + std::to_string(g_autoCheck ? 1 : 0) +
                         "\nonline=" + std::to_string(g_online ? 1 : 0) + "\nonline_asked=" + std::to_string(g_onlineAsked ? 1 : 0) +
-                        "\nfps_module=" + std::to_string(app::g_fpsModule ? 1 : 0) + "\n");
+                        "\nfps_module=" + std::to_string(app::g_fpsModule ? 1 : 0) +
+                        "\nshow_fps=" + std::to_string(g_r.showFps ? 1 : 0) + "\n");
 }
 
 // ---------------------------------------------------------------- updates
@@ -302,8 +304,8 @@ inline std::string statusText() {
     }
 }
 
-constexpr int kItems = 8;
-constexpr int kPitch = 51;   // row pitch: eight rows above the status lines
+constexpr int kItems = 9;
+constexpr int kPitch = 45;   // row pitch: nine rows above the status lines
 
 inline void drawPage() {
     drawHeader(L("Einstellungen", "Settings"));
@@ -327,6 +329,7 @@ inline void drawPage() {
         {L("Experte: FPS-Zähler im Modul (Switch 1)", "Expert: FPS counter in the module (Switch 1)"), app::g_fpsModule ? L("An", "On") : L("Aus", "Off"), app::g_fpsModule ? cYellow : cGrey},
         {L("Besitzer für virtuelle amiibo (Mii)", "Owner for virtual amiibo (Mii)"),
          exists(kOwnerMii) ? L("Übernommen", "Copied") : L("Keiner", "None"), exists(kOwnerMii) ? cGreen : cGrey},
+        {L("FPS-Anzeige in der App", "FPS display in the app"), g_r.showFps ? L("An", "On") : L("Aus", "Off"), g_r.showFps ? cYellow : cGrey},
         {L("App beenden", "Exit the app"), "", cText},
     };
     for (int i = 0; i < kItems; i++) {
@@ -334,10 +337,10 @@ inline void drawPage() {
         const bool cur = i == g_cur;
         if (cur) g_r.rect(x + 20, ry - 3, w - 40, kPitch - 2, cTabColour[g_tab], 16);
         g_r.rect(x + 23, ry, w - 46, kPitch - 8, cur ? cCardHi : cCard, 14);
-        g_r.text(rows[i].name, x + 44, ry + 13, 20, cText, w - 380);
+        g_r.text(rows[i].name, x + 44, ry + 9, 20, cText, w - 380);
         if (!rows[i].value.empty()) {
             const int vw = g_r.textWidth(rows[i].value, 18);
-            g_r.text(rows[i].value, x + w - 44 - vw, ry + 14, 18, rows[i].vc);
+            g_r.text(rows[i].value, x + w - 44 - vw, ry + 10, 18, rows[i].vc);
         }
     }
     g_r.text(std::string(L("Status: ", "Status: ")) + statusText(), x + 44, y0 + 70 + kItems * kPitch + 4, 16, cDim, w - 88);
@@ -434,6 +437,10 @@ inline void input(u64 down, u64 step) {
             if (c == 0 && remove(kOwnerMii) == 0) toast(L("Besitzer entfernt", "Owner removed"));
             break;
         }
+        case 7:
+            g_r.showFps = !g_r.showFps;
+            save();
+            break;
         default: g_quit = true; break;
     }
 }

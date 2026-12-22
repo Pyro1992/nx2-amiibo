@@ -28,12 +28,14 @@ inline uint32_t rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
 }
 
 /// Waits out the rest of a 60 Hz frame (instead of a fixed 16 ms on top of the drawing time)
+inline u64 g_frameStart = 0;   // tick after pace(): the start of the next frame's work (FPS display)
 inline void pace() {
     static u64 last = 0;
     const u64 period = armNsToTicks(16'666'667);
     const u64 now = armGetSystemTick();
     if (last && now - last < period) svcSleepThread(armTicksToNs(period - (now - last)));
     last = armGetSystemTick();
+    g_frameStart = last;
 }
 
 struct Image {
@@ -76,7 +78,11 @@ public:
         framebufferClose(&m_fb);
     }
 
+    /// Settings: FPS, frame time (average and worst of the last second) and draw time over every page
+    bool showFps = false;
+
     void present() {
+        if (showFps) drawFps();
         u32 stride = 0;
         u8* dst = (u8*)framebufferBegin(&m_fb, &stride);
         for (int y = 0; y < PH; y++) std::memcpy(dst + y * stride, &m_buf[y * PW], PW * 4);
@@ -350,6 +356,35 @@ public:
     }
 
 private:
+    void drawFps() {
+        const u64 now = armGetSystemTick();
+        const double draw = m_fpsLast && g_frameStart ? armTicksToNs(now - g_frameStart) / 1e6 : 0;
+        if (m_fpsLast) {
+            const double ft = armTicksToNs(now - m_fpsLast) / 1e6;
+            m_fpsFrames++;
+            m_fpsSum += ft;
+            m_fpsDraw += draw;
+            if (ft > m_fpsWorst) m_fpsWorst = ft;
+        }
+        m_fpsLast = now;
+        if (m_fpsSum >= 500) {   // two updates a second
+            std::snprintf(m_fpsText, sizeof(m_fpsText), "%.0f FPS   %.1f ms (max %.0f)   draw %.1f ms",
+                          1000.0 * m_fpsFrames / m_fpsSum, m_fpsSum / m_fpsFrames, m_fpsWorst, m_fpsDraw / m_fpsFrames);
+            m_fpsSlow = m_fpsWorst > 25;
+            m_fpsFrames = 0;
+            m_fpsSum = m_fpsDraw = m_fpsWorst = 0;
+        }
+        if (!m_fpsText[0]) return;
+        const int w = textWidth(m_fpsText, 15) + 20;
+        rect(W - w - 8, 4, w, 26, rgba(0, 0, 0, 190), 8);
+        text(m_fpsText, W - w + 2, 9, 15, m_fpsSlow ? rgba(255, 196, 0) : rgba(120, 230, 120));
+    }
+    u64 m_fpsLast = 0;
+    int m_fpsFrames = 0;
+    double m_fpsSum = 0, m_fpsDraw = 0, m_fpsWorst = 0;
+    bool m_fpsSlow = false;
+    char m_fpsText[96] = {};
+
     struct Glyph {
         int w = 0, h = 0, left = 0, top = 0, adv = 0;
         std::vector<uint8_t> bmp;
