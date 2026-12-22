@@ -411,7 +411,7 @@ inline void drawPage() {
         {L("Bilder neu laden (volle Größe)", "Reload pictures (full size)"), "", cText},
         {L("Experte: FPS-Zähler im Modul (Switch 1)", "Expert: FPS counter in the module (Switch 1)"), app::g_fpsModule ? L("An", "On") : L("Aus", "Off"), app::g_fpsModule ? cYellow : cGrey},
         {L("Besitzer für virtuelle amiibo (Mii)", "Owner for virtual amiibo (Mii)"),
-         exists(kOwnerMii) ? L("Übernommen", "Copied") : L("Keiner", "None"), exists(kOwnerMii) ? cGreen : cGrey},
+         exists(kOwnerMii) ? L("Gesetzt", "Set") : L("Keiner", "None"), exists(kOwnerMii) ? cGreen : cGrey},
         {L("FPS-Anzeige in der App", "FPS display in the app"), g_r.showFps ? L("An", "On") : L("Aus", "Off"), g_r.showFps ? cYellow : cGrey},
         {L("amiibo-Datenbank aktualisieren (amiiboapi.org)", "Update the amiibo database (amiiboapi.org)"),
          std::to_string(kDbCount) + L(" Figuren", " figures"), cText},
@@ -511,19 +511,28 @@ inline void input(u64 down, u64 step) {
             break;
         }
         case 6: {
-            if (!exists(kOwnerMii)) {
-                choose(L("Kein Besitzer übernommen", "No owner copied"),
-                       {L("Scanne im Tab Scannen ein echtes amiibo, das in den amiibo-Einstellungen der Konsole registriert ist.", "Scan a real amiibo in the Scan tab that is registered in the console's amiibo settings."),
-                        L("Sein Mii wird dann der Besitzer aller virtuellen amiibo ohne eigenes Mii.", "Its Mii then becomes the owner of every virtual amiibo without a Mii of its own."),
-                        L("Spiele wie Kirby Air Riders verlangen einen Besitzer.", "Games like Kirby Air Riders need an owner.")},
-                       {L("OK", "OK")}, [] { drawPage(); });
-                break;
+            // the owner: one of the console's Miis, or removed
+            const auto miis = consoleMiis();
+            std::vector<std::string> opts;
+            for (size_t i = 0; i < miis.size() && i < 7; i++) opts.push_back(miiName(miis[i]));
+            const bool has = exists(kOwnerMii);
+            if (has) opts.push_back(L("Besitzer entfernen", "Remove the owner"));
+            opts.push_back(L("Abbrechen", "Cancel"));
+            std::vector<std::string> lines = {
+                L("Der Besitzer aller virtuellen amiibo ohne eigenes Mii. Spiele wie Kirby Air Riders verlangen einen.",
+                  "The owner of every virtual amiibo without a Mii of its own. Games like Kirby Air Riders need one.")};
+            if (miis.empty())
+                lines.push_back(L("Keine Miis auf der Konsole gefunden: lege eins im Mii-Editor an, oder scanne ein registriertes amiibo.",
+                                  "No Miis found on the console: make one in the Mii editor, or scan a registered amiibo."));
+            const int c = choose(L("Besitzer wählen", "Choose the owner"), lines, opts, [] { drawPage(); });
+            if (c >= 0 && c < (int)std::min<size_t>(miis.size(), 7)) {
+                mkdir("sdmc:/config", 0777);
+                mkdir(kCfgDir, 0777);
+                if (writeAll(kOwnerMii, &miis[c], sizeof(miis[c])))
+                    toast(std::string(L("Besitzer: ", "Owner: ")) + miiName(miis[c]));
+            } else if (has && c == (int)std::min<size_t>(miis.size(), 7)) {
+                if (remove(kOwnerMii) == 0) toast(L("Besitzer entfernt", "Owner removed"));
             }
-            const int c = choose(L("Besitzer entfernen?", "Remove the owner?"),
-                                 {L("Virtuelle amiibo ohne eigenes Mii gelten dann wieder als nicht registriert.", "Virtual amiibo without a Mii of their own then count as unregistered again."),
-                                  L("Der nächste Scan eines registrierten amiibo übernimmt einen neuen.", "The next scan of a registered amiibo copies a new one.")},
-                                 {L("Entfernen", "Remove"), L("Abbrechen", "Cancel")}, [] { drawPage(); });
-            if (c == 0 && remove(kOwnerMii) == 0) toast(L("Besitzer entfernt", "Owner removed"));
             break;
         }
         case 7:

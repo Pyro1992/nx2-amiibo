@@ -308,6 +308,44 @@ inline unsigned formatOf(long jsonFormat, unsigned series) {
 /// figures without a Mii of their own, so games that need an owner (Kirby Air Riders) accept them
 inline constexpr const char* kOwnerMii = "sdmc:/config/nx2-amiibo/owner-mii.bin";
 
+/// The console's own Miis (Mii editor, mii:e); empty when the service fails
+inline std::vector<MiiCharInfo> consoleMiis() {
+    std::vector<MiiCharInfo> out;
+    if (R_FAILED(miiInitialize(MiiServiceType_System))) return out;
+    MiiDatabase db;
+    if (R_SUCCEEDED(miiOpenDatabase(&db, MiiSpecialKeyCode_Normal))) {
+        std::vector<MiiCharInfo> buf(100);
+        s32 total = 0;
+        if (R_SUCCEEDED(miiDatabaseGet1(&db, MiiSourceFlag_Database, buf.data(), (s32)buf.size(), &total)) && total > 0)
+            out.assign(buf.begin(), buf.begin() + std::min<s32>(total, (s32)buf.size()));
+        miiDatabaseClose(&db);
+    }
+    miiExit();
+    return out;
+}
+
+/// A Mii's name in UTF-8 (CharInfo stores UTF-16, little-endian on the console)
+inline std::string miiName(const MiiCharInfo& m) {
+    std::string o;
+    for (int i = 0; i < 10 && m.mii_name[i]; i++) {
+        const unsigned c = m.mii_name[i];
+        if (c < 0x80) o += (char)c;
+        else if (c < 0x800) o += (char)(0xC0 | c >> 6), o += (char)(0x80 | (c & 0x3F));
+        else o += (char)(0xE0 | c >> 12), o += (char)(0x80 | ((c >> 6) & 0x3F)), o += (char)(0x80 | (c & 0x3F));
+    }
+    return o.empty() ? std::string("Mii") : o;
+}
+
+/// The owner for virtual amiibo without a Mii of their own: the console's first Mii, when none was set yet
+inline bool ensureOwnerMii() {
+    if (exists(kOwnerMii)) return false;
+    const auto miis = consoleMiis();
+    if (miis.empty()) return false;
+    mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:/config/nx2-amiibo", 0777);
+    return writeAll(kOwnerMii, &miis[0], sizeof(miis[0]));
+}
+
 /// Writes one virtual amiibo in emuiibo's format; returns its folder, or "" on failure
 struct AmiiboFiles {
     u64 id = 0;
