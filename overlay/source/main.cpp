@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "nx2amiibo_block.h"
+#include "amiibo_compat.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -412,6 +413,8 @@ std::string statusText(Conn c, const Nx2AmiiboBlock* b) {
         case Conn::NoModule: return L("Spiel ohne Amiibo-Modul", "Game without the amiibo module");
         default: break;
     }
+    if (b->fail_step == NX2AMIIBO_FAIL_NO_NFP_USE) return L("Dieses Spiel liest keine Amiibo", "This game reads no amiibo");
+    if (b->fail_step == NX2AMIIBO_FAIL_SDK_PATCH) return L("Umleiten ging nicht", "Redirect failed");
     if (!(b->status & NX2AMIIBO_HOOKED)) return L("Modul da, nfp nicht gefunden", "Module there, nfp not found");
     if (b->status & NX2AMIIBO_MOUNTED) return L("Spiel liest Amiibo...", "Game is reading the amiibo...");
     if (b->status & NX2AMIIBO_TAG_ON)
@@ -439,6 +442,10 @@ void writeDiag(const Nx2AmiiboBlock& b) {
     std::snprintf(l, sizeof(l), "defs %06X imports %06X os %02X state %u\n", b.defs_found, b.imports_seen, b.os_found,
                   b.game_state);
     t += l;
+    if (b.fail_step == NX2AMIIBO_FAIL_SDK_PATCH) {
+        std::snprintf(l, sizeof(l), "write %lX\n", static_cast<u64>(b.cand[11].base));
+        t += l;
+    }
     for (int i = 0; i < 3; i++) {
         std::snprintf(l, sizeof(l), "skip%d %010lX-%010lX\n", i, b.skip[i][0], b.skip[i][1]);
         t += l;
@@ -531,6 +538,119 @@ std::vector<Amiibo> listIn(const std::string& rel) {
     }
     std::sort(v.begin(), v.end(), [](const Amiibo& x, const Amiibo& y) { return strcasecmp(x.name.c_str(), y.name.c_str()) < 0; });
     return v;
+}
+
+// ---------------------------------------------------------------- the running game's amiibo
+
+/// The running game's id; 0 without one
+u64 runningGame() {
+    u64 pid = 0, tid = 0;
+    if (R_FAILED(pmdmntGetApplicationProcessId(&pid)) || !pid || R_FAILED(pmdmntGetProgramId(&tid, pid))) return 0;
+    return tid;
+}
+
+struct GameFigure { u64 id; std::string name; };
+
+/// The lists the app downloaded (Settings: update the amiibo database); see kCompatFile in the app
+constexpr const char* kCompatFile = "sdmc:/config/nx2-amiibo/amiibo_games.tsv";
+
+/// The amiibo the game reads, by id; empty when neither the downloaded nor the built-in list has the game
+std::vector<GameFigure> compatOf(u64 tid) {
+    std::vector<GameFigure> v;
+    const u64 key = tid & 0x00FFFFFFFFFFF000ull;
+    if (!key) return v;
+    const std::string t = readFile(kCompatFile);
+    char g[32];
+    std::snprintf(g, sizeof(g), "G\t%016lx\t", key);
+    if (const size_t p = t.find(g); p != std::string::npos) {
+        const size_t e = std::min(t.find('\n', p), t.size());
+        for (size_t q = p + 19; q + 16 <= e; q += 17) v.push_back({std::strtoull(t.substr(q, 16).c_str(), nullptr, 16), {}});
+        std::sort(v.begin(), v.end(), [](const GameFigure& x, const GameFigure& y) { return x.id < y.id; });
+        for (GameFigure& f : v) {
+            char n[32];
+            std::snprintf(n, sizeof(n), "\nF\t%016lx\t", f.id);
+            if (const size_t a = t.find(n, e - 1); a != std::string::npos) f.name = t.substr(a + 20, t.find('\n', a + 20) - a - 20);
+        }
+        return v;
+    }
+    for (const CompatGame& c : kCompatGames)
+        if (c.id == key)
+            for (int i = 0; i < c.count; i++) {
+                const CompatFigure& f = kCompatFigures[kCompatIndex[c.first + i]];
+                v.push_back({f.id, f.name});
+            }
+    return v;
+}
+
+/// The figure's index in v (sorted by id) or -1. The id's last byte is the format (02 / 03): not compared.
+int figureIndex(const std::vector<GameFigure>& figures, u64 id) {
+    int lo = 0, hi = static_cast<int>(figures.size()) - 1;
+    while (lo <= hi) {
+        const int m = (lo + hi) / 2;
+        const u64 v = figures[m].id >> 8;
+        if (v == id >> 8) return m;
+        if (v < id >> 8) lo = m + 1;
+        else hi = m - 1;
+    }
+    return -1;
+}
+
+/// The id at the end of a folder our app made ("<name>_<16 digits>"); 0 without one
+u64 idInName(const std::string& n) {
+    if (n.size() < 17 || n[n.size() - 17] != '_') return 0;
+    const std::string h = n.substr(n.size() - 16);
+    if (h.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) return 0;
+    return std::strtoull(h.c_str(), nullptr, 16);
+}
+
+u64 idOf(const Amiibo& a) {
+    const u8* m = a.fill.model;
+    const u8 variant = a.fill.format == 3 ? m[2] & ~0x20 : m[2];   // loadAmiibo added 0x20
+    return (u64)m[0] << 56 | (u64)m[1] << 48 | (u64)variant << 40 | (u64)m[6] << 32 | (u64)m[5] << 24 |
+           (u64)m[4] << 16 | (u64)m[3] << 8 | a.fill.format;
+}
+
+struct ForGame {
+    std::vector<Amiibo> have;
+    std::vector<std::string> missing;
+};
+
+/// The figures of game on the SD card, and the names of those that are not there. Only the folders that
+/// can match are read: the app's folders carry the id in their name.
+ForGame figuresFor(const std::vector<GameFigure>& game) {
+    ForGame r;
+    std::vector<bool> got(game.size(), false);
+    auto look = [&](const std::string& rel, const std::string& name) {
+        const u64 named = idInName(name);
+        if (named && figureIndex(game, named) < 0) return;
+        Amiibo a;
+        if (!loadAmiibo(rel, a)) return;
+        const int i = figureIndex(game, idOf(a));
+        if (i < 0) return;
+        got[i] = true;
+        r.have.push_back(std::move(a));
+    };
+    if (DIR* d = opendir(kDir)) {
+        while (dirent* e = readdir(d)) {
+            if (e->d_name[0] == '.') continue;
+            const std::string name = e->d_name, dir = std::string(kDir) + "/" + name;
+            if (hasJson(dir)) {
+                look(name, name);
+                continue;
+            }
+            if (DIR* d2 = opendir(dir.c_str())) {
+                while (dirent* e2 = readdir(d2))
+                    if (e2->d_name[0] != '.') look(name + "/" + e2->d_name, e2->d_name);
+                closedir(d2);
+            }
+        }
+        closedir(d);
+    }
+    std::sort(r.have.begin(), r.have.end(), [](const Amiibo& x, const Amiibo& y) { return strcasecmp(x.name.c_str(), y.name.c_str()) < 0; });
+    for (size_t i = 0; i < game.size(); i++)
+        if (!got[i]) r.missing.push_back(game[i].name);
+    std::sort(r.missing.begin(), r.missing.end());
+    return r;
 }
 
 Amiibo g_last;
@@ -668,8 +788,81 @@ public:
     }
 };
 
+/// The amiibo on the SD card that the running game reads
+class GameGui : public tsl::Gui {
+    std::vector<GameFigure> m_game;
+
+public:
+    explicit GameGui(std::vector<GameFigure> g) : m_game(std::move(g)) {}
+
+    bool handleInput(u64 keysDown, u64 keysHeld, const HidTouchState&, HidAnalogStickState, HidAnalogStickState) override {
+        return OverlayShot::check(keysDown, keysHeld);
+    }
+
+    tsl::elm::Element* createUI() override {
+        auto* frame = new OverlayShot::Frame(L("Für dieses Spiel", "For this game"), "NX2 Amiibo");
+        auto* list = new tsl::elm::List();
+        const ForGame f = figuresFor(m_game);
+        list->addItem(new tsl::elm::CategoryHeader(std::to_string(f.have.size()) + L(" amiibo  \uE0E0 auflegen  \uE0E1 zurück", " amiibo  \uE0E0 place  \uE0E1 back")));
+        for (const auto& a : f.have) {
+            auto* item = new AmiiboItem(a);
+            item->setClickListener([a](u64 keys) {
+                if (!(keys & KEY_A)) return false;
+                placeAndTell(a);
+                return true;
+            });
+            list->addItem(item);
+        }
+        if (f.have.empty()) list->addItem(new tsl::elm::ListItem(L("Noch keins auf der SD-Karte", "None on the SD card yet"), "", true));
+        if (!f.missing.empty()) {
+            constexpr size_t kShown = 20;
+            list->addItem(new tsl::elm::CategoryHeader(L("Geht auch, fehlt dir: ", "Also works, you lack: ") + std::to_string(f.missing.size())));
+            for (size_t i = 0; i < f.missing.size() && i < kShown; i++)
+                list->addItem(new tsl::elm::ListItem(f.missing[i], "", true));
+            if (f.missing.size() > kShown)
+                list->addItem(new tsl::elm::ListItem(L("und weitere: ", "and more: ") + std::to_string(f.missing.size() - kShown), "", true));
+        }
+        frame->setContent(list);
+        return frame;
+    }
+};
+
+/// Which module runs in the game, shown at the top right (empty: no game, or not readable)
+std::string g_badge;
+tsl::Color g_badgeColor{0xF, 0xF, 0xF, 0xF};
+
+void setBadge(Conn c, const Nx2AmiiboBlock& b) {
+    if (c == Conn::NoModule) {
+        g_badge = L("Kein Modul", "No module");
+        g_badgeColor = tsl::Color(0xF, 0x6, 0x6, 0xF);
+    } else if (c != Conn::Ok) {
+        g_badge.clear();
+    } else if ((b.status & NX2AMIIBO_IS_GLOBAL) || b.fail_step == NX2AMIIBO_FAIL_NO_NFP_USE) {
+        g_badge = L("Modul: Global", "Module: global");
+        g_badgeColor = tsl::Color(0x5, 0xE, 0x8, 0xF);
+    } else {
+        g_badge = L("Modul: Pro Spiel", "Module: per game");
+        g_badgeColor = tsl::Color(0x6, 0xB, 0xF, 0xF);
+    }
+}
+
+/// The main page's frame: the badge on the subtitle's line, right-aligned
+class BadgeFrame : public OverlayShot::Frame {
+public:
+    using OverlayShot::Frame::Frame;
+    void draw(tsl::gfx::Renderer* r) override {
+        tsl::elm::OverlayFrame::draw(r);
+        if (!g_badge.empty()) {
+            const s32 w = r->getTextDimensions(g_badge, false, 15).first;
+            r->drawString(g_badge, false, static_cast<s32>(tsl::cfg::FramebufferWidth) - 20 - w, 75, 15, r->a(g_badgeColor));
+        }
+        if (OverlayShot::g_req) OverlayShot::take(r);
+    }
+};
+
 class AmiiboGui : public tsl::Gui {
     std::string m_sig;   // folderSig of the folders listed below
+    u64 m_game = 0;      // the game the page was built for
     tsl::elm::ListItem* m_status = nullptr;
     tsl::elm::ListItem* m_info = nullptr;
     tsl::elm::ListItem* m_last = nullptr;
@@ -681,8 +874,20 @@ public:
     }
 
     tsl::elm::Element* createUI() override {
-        auto* frame = new OverlayShot::Frame("NX2 Amiibo", "by Pyro1992  v" APP_VERSION);
+        auto* frame = new BadgeFrame("NX2 Amiibo", "by Pyro1992  v" APP_VERSION);
         auto* list = new tsl::elm::List();
+
+        m_game = runningGame();
+        if (std::vector<GameFigure> g = compatOf(m_game); !g.empty()) {
+            list->addItem(new tsl::elm::CategoryHeader(L("Passend zum Spiel", "For the running game")));
+            auto* fit = new tsl::elm::ListItem(L("Unterstützte Amiibo", "Supported amiibo"), std::to_string(g.size()));
+            fit->setClickListener([g](u64 keys) {
+                if (!(keys & KEY_A)) return false;
+                tsl::changeTo<GameGui>(g);
+                return true;
+            });
+            list->addItem(fit);
+        }
 
         list->addItem(new tsl::elm::CategoryHeader(L("Spiel", "Game")));
         m_status = new tsl::elm::ListItem(L("Status", "Status"), "...");
@@ -743,12 +948,18 @@ public:
         const u64 now = armGetSystemTick();
         if (now < m_next) return;
         m_next = now + armGetSystemTickFreq();
+        if (runningGame() != m_game) {
+            tsl::swapTo<AmiiboGui>();   // another game, or none now: its amiibo at the top
+            return;
+        }
         const Conn c = connect();
         Nx2AmiiboBlock b{};
         if (c == Conn::Ok && !readBlock(b)) {
+            setBadge(Conn::NoModule, b);
             m_status->setValue(L("Spiel ohne Amiibo-Modul", "Game without the amiibo module"));
             return;
         }
+        setBadge(c, b);
         m_status->setValue(statusText(c, &b));
         if (m_last) m_last->setValue(g_haveLast ? g_last.name : "-");
         if (c == Conn::Ok) writeDiag(b);

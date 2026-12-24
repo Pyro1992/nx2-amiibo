@@ -1,5 +1,5 @@
 #!/bin/sh
-# Embeds the module builds (normal, self-attach, self-attach + FPS counter) in the manager
+# Embeds the module builds (normal, self-attach, self-attach + FPS counter, global) in the manager
 # (source/modules.h). Only POSIX tools (od, awk): no xxd needed.
 set -e
 cd "$(dirname "$0")"
@@ -17,5 +17,6 @@ out=source/modules.h.tmp
   embed kModNormal ../module/build/subsdk
   embed kModAttach ../module/build-attach/subsdk
   embed kModAttachFps ../module/build-fps/subsdk
+  embed kModGlobal ../module/build-global/subsdk
 } > "$out"
 mv "$out" source/modules.h

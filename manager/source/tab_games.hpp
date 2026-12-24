@@ -24,7 +24,7 @@ inline void systemBadge(const Game& g, int& x, int y) {
 void draw() {
     int on = 0;
     for (auto& g : g_games) on += g.st != St::Off;
-    drawHeader(std::to_string(g_games.size()) + L(" Spiele, Modul in ", " games, module in ") + std::to_string(on));
+    drawHeader(std::to_string(g_games.size()) + (g_global != St::Off ? std::string(L(" Spiele, ein Modul für alle", " games, one module for all")) + (on ? L(", noch pro Spiel: ", ", still per game: ") + std::to_string(on) : "") + (g_global == St::Update ? " (Update: Y)" : "") : L(" Spiele, Modul in ", " games, module in ") + std::to_string(on)));
     const uint32_t acc = cTabColour[3];
     for (int r = 0; r < kRows; r++) {
         const int vi = g_scroll + r;
@@ -40,8 +40,9 @@ void draw() {
         systemBadge(g, sx, y + 50);
         if (g.amiibo >= 0) sx += badge("amiibo", sx, y + 50, rgba(30, 120, 200), 13) + 8;
         if (!g.foreign.empty()) badge(L("anderes Modul", "other module"), sx, y + 50, rgba(120, 90, 30), 13);
-        const char* st = g.st == St::On ? L("An", "On") : g.st == St::Update ? "Update" : L("Aus", "Off");
-        const uint32_t sc = g.st == St::On ? cGreen : g.st == St::Update ? cYellow : cGrey;
+        const bool viaGlobal = g_global != St::Off && g.st == St::Off;
+        const char* st = viaGlobal ? "Global" : g_global != St::Off ? L("Pro Spiel", "Per game") : g.st == St::On ? L("An", "On") : g.st == St::Update ? "Update" : L("Aus", "Off");
+        const uint32_t sc = viaGlobal ? cTabColour[3] : g_global != St::Off ? cYellow : g.st == St::On ? cGreen : g.st == St::Update ? cYellow : cGrey;
         const int w = g_r.textWidth(st, 18) + 34;
         g_r.rect(kListX + kListW - 18 - w, y + 26, w, 36, sc, 18);
         g_r.textCentered(st, kListX + kListW - 18 - w / 2, y + 33, 18, rgba(255, 255, 255));
@@ -69,7 +70,7 @@ void draw() {
         row(L("Titel-ID", "Title ID"), id);
         row("amiibo", g.amiibo > 0 ? L("ja, ", "yes, ") + std::to_string(g.amiibo) + L(" Figuren", " figures") : g.amiibo == 0 ? L("ja", "yes") : L("nicht in der Liste", "not in the list"));
         row(L("Modul", "Module"), g.ourSlot >= 0 ? "subsdk" + std::to_string(g.ourSlot) + (g.st == St::Update ? L(" (alt)", " (old)") : "") : "-");
-        row(L("Variante", "Variant"), !g.selfAttach ? L("über kaiHEN attach", "through kaiHEN attach")
+        row(L("Variante", "Variant"), g_global != St::Off && g.ourSlot < 0 ? L("global, für alle Spiele", "global, for all games") : !g.selfAttach ? L("über kaiHEN attach", "through kaiHEN attach")
                                       : g_fpsModule ? L("hängt sich selbst an + FPS", "attaches itself + FPS")
                                                     : L("hängt sich selbst an", "attaches itself"));
         std::string f;
@@ -77,12 +78,12 @@ void draw() {
         row(L("Andere", "Others"), f.empty() ? "-" : f);
         if (!g.backup.empty()) row(L("Gesichert", "Backup"), g.backup);
         ty += 6;
-        const std::string hint = std::string(kA) + (g.st == St::Off ? L(" Modul installieren", " Install module") : g.st == St::Update ? L(" Modul aktualisieren", " Update module") : L(" Modul entfernen", " Remove module"));
+        const std::string hint = g_global != St::Off ? (g.ourSlot < 0 ? std::string(L("Globales Modul aktiv", "Global module active")) : std::string(kA) + L(" Auf global umstellen", " Move to global")) : std::string(kA) + (g.st == St::Off ? L(" Modul installieren", " Install module") : g.st == St::Update ? L(" Modul aktualisieren", " Update module") : L(" Modul entfernen", " Remove module"));
         g_r.textCentered(hint, px + pw / 2, ty, 18, acc);
         g_r.textCentered(L("Wirkt beim nächsten Spielstart", "Takes effect the next time the game starts"), px + pw / 2, ty + 26, 14, cDim);
     }
     drawFooter(std::string(kA) + L(" An / Aus   ", " On / Off   ") + kX + (g_filter == 0 ? L(" Zeigen: amiibo-Spiele   ", " Show: amiibo games   ") : g_filter == 1 ? L(" Zeigen: alle   ", " Show: all   ") : L(" Zeigen: aktive   ", " Show: active   ")) + kY +
-               L(" Alle aktualisieren", " Update all"));
+               L(" Alle aktualisieren   ", " Update all   ") + kMinus + L(" Alle Spiele", " All games"));
 }
 
 inline bool g_loaded = false, g_ns = false;
@@ -91,6 +92,7 @@ inline void ensureLoaded() {
     if (g_loaded) return;
     g_loaded = true;
     g_ns = R_SUCCEEDED(nsInitialize());
+    scanGlobal();
     if (g_ns) loadGames();
     else toast(L("ns nicht erreichbar: keine Spieleliste", "ns not reachable: no game list"));
     rebuildView();
@@ -116,6 +118,10 @@ inline void input(u64 down, u64 step) {
         rebuildView();
     }
     if (down & HidNpadButton_Y) updateAll();
+    if ((down & HidNpadButton_Minus) && g_ns) {
+        modeMenu();
+        rebuildView();
+    }
 }
 
 inline void exit() {

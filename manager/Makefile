@@ -10,7 +10,7 @@ include $(DEVKITPRO)/libounce/switch2_rules
 
 APP_TITLE	:=	NX2 Amiibo
 APP_AUTHOR	:=	Pyro1992
-APP_VERSION	:=	1.1.0
+APP_VERSION	:=	1.2.0
 TARGET		:=	nx2-amiibo
 BUILD		:=	build
 SOURCES		:=	source

@@ -8,7 +8,7 @@ PREFIX := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 
 OUT ?= build
 ARCH := $(SWITCH2_CPU) -mtp=soft -fPIC -mbranch-protection=standard
-CFLAGS := $(ARCH) $(if $(ATTACH),-DNX2AMIIBO_ATTACH=1) $(if $(FPS),-DNX2AMIIBO_FPS=1 -ffixed-x18) -std=gnu11 -O2 -Wall -Wextra -Werror -fvisibility=hidden \
+CFLAGS := $(ARCH) $(if $(ATTACH),-DNX2AMIIBO_ATTACH=1) $(if $(GLOBAL),-DNX2AMIIBO_GLOBAL=1) $(if $(FPS),-DNX2AMIIBO_FPS=1 -ffixed-x18) -std=gnu11 -O2 -Wall -Wextra -Werror -fvisibility=hidden \
     -ffunction-sections -fno-stack-protector -MMD -MP \
     -D__SWITCH__ -D__SWITCH2__ -I$(LIBOUNCE)/include -I$(KAIHEN_INC)
 
@@ -24,7 +24,8 @@ $(OUT)/%.o: source/%.s | $(OUT)
 	$(PREFIX)gcc $(ARCH) -c $< -o $@
 
 # FPS=1 (with ATTACH=1, the manager's expert setting): also kaiHEN attach's core sampler and frame
-# counter (gamestats.c, fps.c). Builds: build (normal), build-attach (ATTACH=1), build-fps (ATTACH=1 FPS=1).
+# counter (gamestats.c, fps.c). Builds: build (normal), build-attach (ATTACH=1), build-fps (ATTACH=1 FPS=1),
+# build-global (GLOBAL=1: one file for every game, sdmc:/kaihen/subsdks).
 OBJS := $(OUT)/crt0.o $(OUT)/main.o $(if $(FPS),$(OUT)/gamestats.o $(OUT)/fps.o)
 
 $(OUT)/nx2amiibo.elf: $(OBJS) module.ld walk.inc

@@ -24,8 +24,8 @@ constexpr const char* kIni = "sdmc:/kaihen/config/kaihen.ini";
 constexpr const char* kMarker = "nx2amiibo.txt";
 constexpr int kPreferredSlot = 8;
 
-/// An NSO that holds the NX2 Amiibo block magic (any version, either build)
-bool isOurs(const std::vector<u8>& f) {
+/// An NSO with @p needle in one of its (unpacked) segments
+bool nsoContains(const std::vector<u8>& f, const std::string& needle) {
     if (f.size() < 0x100 || std::memcmp(f.data(), "NSO0", 4) != 0) return false;
     u32 flags;
     std::memcpy(&flags, &f[0xC], 4);
@@ -43,10 +43,13 @@ bool isOurs(const std::vector<u8>& f) {
             if (off + (size_t)size > f.size()) continue;
             std::memcpy(seg.data(), &f[off], size);
         }
-        if (std::search(seg.begin(), seg.end(), "NX2AMB01", "NX2AMB01" + 8) != seg.end()) return true;
+        if (std::search(seg.begin(), seg.end(), needle.begin(), needle.end()) != seg.end()) return true;
     }
     return false;
 }
+
+/// An NSO that holds the NX2 Amiibo block magic (any version, any build)
+bool isOurs(const std::vector<u8>& f) { return nsoContains(f, "NX2AMB01"); }
 
 // ---------------------------------------------------------------- kaihen.ini
 
@@ -105,14 +108,35 @@ struct Game {
     int amiibo = -1;              // in the amiibo game list: how many figures it reads (0: not counted); -1: not listed
 };
 
+/// The figures per game from kCompatFile (Settings: update the amiibo database), read once
+std::map<u64, int> g_compat;
+bool g_compatRead = false;
 int amiiboCount(u64 appId) {
     const u64 key = appId & 0x00FFFFFFFFFFF000ull;
+    if (!g_compatRead) {
+        g_compatRead = true;
+        g_compat.clear();
+        const std::string t = readText(kCompatFile);
+        for (size_t p = 0; p < t.size() && t[p] == 'G';) {   // the games come first
+            const size_t e = std::min(t.find('\n', p), t.size());
+            if (e - p > 19) g_compat[std::strtoull(t.substr(p + 2, 16).c_str(), nullptr, 16)] = (int)((e - p - 19) / 17);
+            p = e + 1;
+        }
+    }
+    if (const auto it = g_compat.find(key); it != g_compat.end()) return it->second;
     for (const AmiiboGame& a : kAmiiboGames)
         if (a.id == key) return a.amiibo;
     return -1;
 }
 
 std::vector<Game> g_games;
+
+/// After the updater saved a new kCompatFile
+void forgetCompat() {
+    g_compatRead = false;
+    for (Game& g : g_games) g.amiibo = amiiboCount(g.appId);
+}
+
 int g_cursor = 0, g_scroll = 0;
 int g_filter = 0;   // 0 amiibo games (and those with the module), 1 all, 2 with the module
 std::vector<int> g_view;
@@ -282,8 +306,21 @@ inline bool isSwitch2(u64 appId) { return (appId >> 56) == 0x04; }
 
 void draw();
 
+extern St g_global;   // the module for all games (below)
+
 void toggle(Game& g) {
     std::string err;
+    // global on: a leftover per-game module (it has priority) can only be taken out
+    if (g_global != St::Off && g.ourSlot >= 0) {
+        err = uninstall(g);
+        scan(g);
+        toast(err.empty() ? g.name + L(": Einzelmodul entfernt, jetzt global", ": per-game module removed, global now") : err);
+        return;
+    }
+    if (g_global != St::Off) {
+        toast(L("Das globale Modul gilt schon für alle Spiele (Minus: pro Spiel)", "The global module covers all games already (Minus: per game)"));
+        return;
+    }
     if (g.st == St::On) {
         err = uninstall(g);
         const bool hadBak = !g.backup.empty();
@@ -354,10 +391,155 @@ int switchFpsBuild(const std::function<void()>& redraw) {
     return n;
 }
 
+// ---------------------------------------------------------------- one module for every game
+
+// kaiHEN with global subsdks (ouncebrew/kaihen#54) loads every .nso of these folders into every
+// 64-bit Switch 2 / Switch 1 game. The module there is one build for both (module: GLOBAL=1).
+constexpr const char* kGlobalDirs[2] = {"sdmc:/kaihen/subsdks", "sdmc:/kaihen/subsdks-sw1"};
+constexpr const char* kGlobalFile = "/nx2-amiibo.nso";
+constexpr const char* kHen = "sdmc:/kaihen/bin/hen/main";
+
+St g_global = St::Off;
+
+std::string globalPath(int i) { return std::string(kGlobalDirs[i]) + kGlobalFile; }
+
+void scanGlobal() {
+    int there = 0, current = 0;
+    for (int i = 0; i < 2; i++) {
+        if (!exists(globalPath(i))) continue;
+        there++;
+        const std::vector<u8> f = readAll(globalPath(i));
+        current += f.size() == kModGlobal_len && std::memcmp(f.data(), kModGlobal, kModGlobal_len) == 0;
+    }
+    g_global = !there ? St::Off : current == 2 ? St::On : St::Update;
+}
+
+/// The kaiHEN on the SD card knows the global folders
+bool kaihenHasGlobal() { return nsoContains(readAll(kHen), "/kaihen/subsdks-sw1"); }
+
+bool removeGlobal() {
+    bool ok = true;
+    for (int i = 0; i < 2; i++) {
+        if (exists(globalPath(i))) ok &= remove(globalPath(i).c_str()) == 0;
+        rmdir(kGlobalDirs[i]);   // only if empty
+    }
+    return ok;
+}
+
+bool writeGlobal() {
+    for (int i = 0; i < 2; i++) {
+        mkdir(kGlobalDirs[i], 0777);
+        if (!writeAll(globalPath(i), kModGlobal, kModGlobal_len)) return false;
+    }
+    return true;
+}
+
+int perGameLeft() {
+    int n = 0;
+    for (auto& g : g_games) n += g.ourSlot >= 0;
+    return n;
+}
+
+/// Takes every per-game module out (backed up originals come back). Returns how many could not be removed.
+int removePerGame() {
+    int failed = 0;
+    for (auto& g : g_games)
+        if (g.ourSlot >= 0) {
+            if (!uninstall(g).empty()) failed++;
+            scan(g);
+        }
+    return failed;
+}
+
+/// The slot for our module in a game that has none of ours: beside other mods' modules, never over them
+int freeSlot(const Game& g) {
+    auto taken = [&](int s) { return std::find(g.foreign.begin(), g.foreign.end(), s) != g.foreign.end(); };
+    for (int s = kPreferredSlot; s >= 0; s--)
+        if (!taken(s)) return s;
+    return taken(9) ? -1 : 9;
+}
+
+/// Every game to the global module
+void allGlobal() {
+    if (!kaihenHasGlobal()) {
+        choose(L("Dieses kaiHEN kann das noch nicht", "This kaiHEN cannot do that yet"),
+               {L("Ein Modul für alle Spiele braucht ein kaiHEN, das den Ordner /kaihen/subsdks lädt.", "One module for all games needs a kaiHEN that loads the folder /kaihen/subsdks."),
+                L("Pro Spiel funktioniert alles wie bisher.", "Per game, everything works as before.")},
+               {"OK"}, [] { draw(); });
+        return;
+    }
+    const bool wasOff = g_global == St::Off;
+    if (!writeGlobal()) {
+        if (wasOff) removeGlobal();
+        scanGlobal();
+        toast(L("Schreiben fehlgeschlagen (SD-Karte?)", "Writing failed (SD card?)"));
+        return;
+    }
+    const int failed = removePerGame();
+    scanGlobal();
+    toast(failed ? L("Global an, Einzelmodule nicht entfernt: ", "Global on, per-game modules not removed: ") + std::to_string(failed)
+                 : std::string(L("Alle Spiele nutzen jetzt das globale Modul", "All games use the global module now")));
+}
+
+/// Every amiibo game gets a module of its own; the global one goes
+void allPerGame() {
+    int n = 0, failed = 0;
+    for (auto& g : g_games) {
+        if (g.amiibo < 0 && g.ourSlot < 0) continue;
+        if (g.st != St::On) {
+            const int slot = g.ourSlot >= 0 ? g.ourSlot : freeSlot(g);
+            const bool ok = slot >= 0 && install(g, slot, false).empty();
+            scan(g);
+            if (!ok) {
+                failed++;
+                continue;
+            }
+        }
+        n++;
+    }
+    // a game that got none keeps the global module
+    if (!failed && !removeGlobal()) failed++;
+    scanGlobal();
+    toast(L("Pro Spiel: Modul in ", "Per game: module in ") + std::to_string(n) + L(" Spielen", " games") +
+          (failed ? ", " + std::to_string(failed) + L(" fehlgeschlagen", " failed") : ""));
+}
+
+/// Back to how it was before NX2 Amiibo: no module anywhere, backed up originals back in place
+void allOff() {
+    int failed = removePerGame();
+    if (!removeGlobal()) failed++;
+    scanGlobal();
+    toast(failed ? L("Nicht alles entfernt, fehlgeschlagen: ", "Not all removed, failed: ") + std::to_string(failed)
+                 : std::string(L("Alles entfernt: kein Spiel hat mehr ein Modul", "All removed: no game has a module any more")));
+}
+
+/// The Minus button: the module for all games at once
+void modeMenu() {
+    int own = perGameLeft(), listed = 0;
+    for (auto& g : g_games) listed += g.amiibo >= 0 || g.ourSlot >= 0;
+    const std::string now = std::string(L("Jetzt: Global ", "Now: global ")) + (g_global == St::Off ? L("aus", "off") : L("an", "on")) +
+                            L(", eigene Module in ", ", own modules in ") + std::to_string(own) + L(" Spielen.", " games.");
+    const int c = choose(L("Modul für alle Spiele einstellen", "Set the module for all games"),
+                         {now, L("Vorher alle Spiele beenden. Andere Mods bleiben unberührt.", "Close all games first. Other mods are left alone.")},
+                         {L("Alle auf Global (ein Modul, experimentell)", "All to global (one module, experimental)"),
+                          L("Alle auf Pro Spiel (subsdk in ", "All to per game (subsdk in ") + std::to_string(listed) + L(" Spielen)", " games)"),
+                          L("Alles entfernen (Standard, ohne Amiibo)", "Remove all (default, no amiibo)"),
+                          L("Abbrechen", "Cancel")},
+                         [] { draw(); });
+    if (c == 0) allGlobal();
+    else if (c == 1) allPerGame();
+    else if (c == 2) allOff();
+}
+
 void updateAll() {
     int n = 0, failed = 0;
+    if (g_global == St::Update) {
+        if (writeGlobal()) n++;
+        else failed++;
+        scanGlobal();
+    }
     for (auto& g : g_games)
-        if (g.st == St::Update) {
+        if (g_global == St::Off && g.st == St::Update) {   // global on: leftovers are taken out (Minus), not updated
             if (install(g, g.ourSlot, false).empty()) n++;
             else failed++;
             scan(g);

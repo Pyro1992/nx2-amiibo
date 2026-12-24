@@ -15,6 +15,13 @@
 #define NX2AMIIBO_TAG_ON        (1u << 4)   // the virtual amiibo lies on the reader
 #define NX2AMIIBO_MOUNTED       (1u << 5)   // the game has it mounted
 #define NX2AMIIBO_FAKE_DEVICE   (1u << 6)   // no real NFC reader: a virtual one is listed
+#define NX2AMIIBO_IS_GLOBAL     (1u << 7)   // the global module, not one in the game's own folder
+
+// fail_step of the global module in a game that does not link nn::nfp: it stays idle
+#define NX2AMIIBO_FAIL_NO_NFP_USE 4
+// (global module) no module names nn::nfp, but the game loads more code: the SDK's functions
+// themselves were to be redirected, and that failed: cand[11].base holds kaiHEN's result (all ones: not asked)
+#define NX2AMIIBO_FAIL_SDK_PATCH 5
 
 // call counters (module), index into calls[]
 enum {
@@ -54,7 +61,7 @@ typedef struct Nx2AmiiboBlock {
     uint32_t defs_found;      // bit per hook: the SDK defines it
     uint32_t imports_seen;    // bit per hook: some module imports it
     uint32_t os_found;        // bit 0..5: nn::os functions bound
-    uint32_t fail_step;       // 0 ok, 1 nfp missing, 2 nn::os missing, 3 nothing patched
+    uint32_t fail_step;       // 0 ok, 1 nfp missing, 2 nn::os missing, 3 nothing patched, 4 the game reads no amiibo (global module)
     // owner (overlay): only for a figure with a Mii (registered); else "not registered"
     uint8_t has_mii;
     uint8_t font_region;

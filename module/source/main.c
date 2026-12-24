@@ -21,7 +21,7 @@
 #include <switch/kernel/svc.h>
 #include "../../common/nx2amiibo_block.h"
 
-#ifdef NX2AMIIBO_ATTACH
+#if defined(NX2AMIIBO_ATTACH) || defined(NX2AMIIBO_GLOBAL)
 // For a game kaiHEN's attach module is off for (kaihen.ini [game.<id>] attach = 0, TotK):
 // the module gives RO the game's process itself, as kaiHEN's attach.c does, so the
 // overlay can reach it. Never together with the attach module in the same game.
@@ -63,6 +63,9 @@ HIDDEN __attribute__((section(".data.nx2amiibo_block"), aligned(16), used))
 volatile Nx2AmiiboBlock g_block = {
     .magic = NX2AMIIBO_MAGIC,
     .version = NX2AMIIBO_VERSION,
+#ifdef NX2AMIIBO_GLOBAL
+    .status = NX2AMIIBO_IS_GLOBAL,
+#endif
 };
 
 #include "../walk.inc"
@@ -651,8 +654,198 @@ static void hook(void) {
     setStatus(NX2AMIIBO_HOOKED, patched != 0);
 }
 
+#ifdef NX2AMIIBO_GLOBAL
+// The global build (sdmc:/kaihen/subsdks/nx2-amiibo.nso): kaiHEN loads one file into every
+// 64-bit game, also into those that read no amiibo or have the per-game module.
+
+/// A module other than this one whose read-write data starts with @p magic (first 0x400
+/// bytes, on 16 bytes: where the overlay and the FPS readers look, too)
+static bool otherModuleHas(const char* magic, u64 self) {
+    for (int i = 0; i < s_nmods; i++) {
+        const Module* m = &s_mods[i];
+        if (m->base <= self && self < m->end) continue;
+        for (u64 at = m->base; at < m->end;) {
+            MemoryInfo mi;
+            u32 pi;
+            if (R_FAILED(svcQueryMemory(&mi, &pi, at))) break;
+            const u64 next = mi.addr + mi.size;
+            if (next <= at) break;
+            if ((mi.perm & Perm_Rw) == Perm_Rw && mi.type != MemType_Unmapped)
+                for (u64 off = 0; off < 0x400 && off + 8 <= mi.size; off += 16)
+                    if (memcmp((const void*)(mi.addr + off), magic, 8) == 0) return true;
+            at = next;
+        }
+    }
+    return false;
+}
+
+/// A module other than the SDK links nn::nfp: the game reads amiibo
+static bool gameUsesNfp(u64 self) {
+    static const char* const kNames[] = {"_ZN2nn3nfp10InitializeEv",
+                                         "_ZN2nn3nfp37InitializeWithExtendedApplicationAreaEv"};
+    for (unsigned k = 0; k < sizeof(kNames) / sizeof(kNames[0]); k++) {
+        int def = -1;
+        if (!findDefinition(kNames[k], self, NULL, &def)) continue;
+        for (int i = 0; i < s_nmods; i++) {
+            const Module* m = &s_mods[i];
+            if (i == def || (m->base <= self && self < m->end)) continue;
+            const Rela* tables[2] = {m->rela, m->jmprel};
+            const u64 sizes[2] = {m->relasz, m->jmprelsz};
+            for (int t = 0; t < 2; t++) {
+                if (!tables[t]) continue;
+                for (u64 r = 0; r < sizes[t] / sizeof(Rela); r++) {
+                    const u32 symIdx = (u32)(tables[t][r].r_info >> 32);
+                    const char* n = symIdx ? symName(m, symIdx) : NULL;
+                    if (n && strcmp(n, kNames[k]) == 0) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// Mario Tennis Fever's modules name no nn::nfp function: the game's own code is not in them as
+// rtld loads it, so there is no import slot to redirect. In such a game the SDK's functions
+// themselves lead here. Each begins "pacibsp; sub sp, sp, #n" and gets "bti jc; b <hook>" instead;
+// the two instructions move to a stub in this module that goes on behind them. Only the SDK and
+// this module are written (kaiHEN's WriteCode, which checks every range before it writes one).
+#define SYM_LOAD "_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmi"
+#define SYM_LOAD_FLAG "_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmib"
+#define HOOKS (sizeof(kHooks) / sizeof(kHooks[0]))
+#define INSN_BTI_C 0xd503245fu
+#define INSN_BTI_JC 0xd50324dfu
+#define INSN_PACIBSP 0xd503237fu
+
+// HOOKS stubs of 4 instructions; brk until they are written
+__asm__(".section .text.nx2stubs,\"ax\",%progbits\n.balign 16\n.hidden nx2_stubs\nnx2_stubs:\n"
+        ".rept 128\nbrk #0\n.endr\n.hidden nx2_stubs_end\nnx2_stubs_end:\n.previous\n");
+extern const u32 nx2_stubs[] __asm__("nx2_stubs");
+_Static_assert(HOOKS * 4 <= 128, "room for the stubs");
+
+/// b from at to target; 0 when it is out of reach
+static u32 branch(u64 at, u64 target) {
+    const s64 d = (s64)(target - at);
+    if (d < -0x8000000ll || d >= 0x8000000ll || (d & 3)) return 0;
+    return 0x14000000u | ((u32)(d >> 2) & 0x03ffffffu);
+}
+
+/// An ldr:ro session of this module's own, bound to the game
+static bool openRo(Service* ro) {
+    if (!nnSmInitialize || !nnSmFinalize || !nnSmGetServiceHandle) return false;
+    if (R_FAILED(nnSmInitialize())) return false;
+    static const char Name[] = "ldr:ro";
+    Handle session = INVALID_HANDLE;
+    const Result rc = nnSmGetServiceHandle(&session, Name, sizeof(Name) - 1);
+    nnSmFinalize();
+    if (R_FAILED(rc)) return false;
+    serviceCreate(ro, session);
+    const u64 pid_placeholder = 0;
+    if (R_SUCCEEDED(serviceDispatchIn(ro, KaihenRoCommand_AttachProcess, pid_placeholder,
+            .in_send_pid = true, .in_num_handles = 1, .in_handles = {CUR_PROCESS_HANDLE})))
+        return true;
+    serviceClose(ro);
+    return false;
+}
+
+/// Leads the SDK's nn::nfp functions to the hooks. All or none; returns how many.
+static u32 hookSdk(Service* ro) {
+    static KaihenCodeWrite ranges[HOOKS * 2];
+    static u32 payload[HOOKS * 8];
+    static u64 stubOf[HOOKS];
+    u32 n = 0, words = 0, hooked = 0;
+    for (unsigned k = 0; k < HOOKS; k++) {   // the stubs first: they must be there when an entry changes
+        const int idx = kHooks[k].idx;
+        const u64 real = (u64)s_real[idx];
+        stubOf[k] = 0;
+        if (!real || idx == F_Mount2) continue;   // Mount2 only sets a parameter and jumps to Mount3
+        const u32* const code = (const u32*)real;
+        const u64 stub = (u64)&nx2_stubs[k * 4];
+        const u32 back = branch(stub + 12, real + 8);
+        if (code[0] != INSN_PACIBSP || (code[1] & 0xffc003ffu) != 0xd10003ffu || !back ||
+            !branch(real + 4, (u64)kHooks[k].hook))
+            return 0;
+        stubOf[k] = stub;
+        ranges[n++] = (KaihenCodeWrite){stub, 16, 0};
+        payload[words++] = INSN_BTI_C;
+        payload[words++] = code[0];
+        payload[words++] = code[1];
+        payload[words++] = back;
+    }
+    for (unsigned k = 0; k < HOOKS; k++) {
+        if (!stubOf[k]) continue;
+        const u64 real = (u64)s_real[kHooks[k].idx];
+        ranges[n++] = (KaihenCodeWrite){real, 8, KaihenCodeWriteFlag_CheckExpected};
+        payload[words++] = ((const u32*)real)[0];
+        payload[words++] = ((const u32*)real)[1];
+        payload[words++] = INSN_BTI_JC;
+        payload[words++] = branch(real + 4, (u64)kHooks[k].hook);
+        hooked++;
+    }
+    const struct { u64 pid_placeholder, count; } in = {0, n};
+    u64 written = 0;
+    const Result rc = serviceDispatchInOut(ro, KaihenRoCommand_WriteCode, in, written,
+        .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In, SfBufferAttr_HipcMapAlias | SfBufferAttr_In},
+        .buffers = {{ranges, n * sizeof(ranges[0])}, {payload, words * sizeof(u32)}},
+        .in_send_pid = true);
+    g_block.cand[11].base = rc;
+    if (R_FAILED(rc)) return 0;
+    for (unsigned k = 0; k < HOOKS; k++)
+        if (stubOf[k]) s_real[kHooks[k].idx] = (Fn)stubOf[k];
+    return hooked;
+}
+
+/// The game loads more code later (it links nn::ro::LoadModule)
+static bool loadsCode(u64 self) {
+    return countImports(SYM_LOAD, self) || countImports(SYM_LOAD_FLAG, self);
+}
+
+static void sdkStart(u64 self) {
+    hook();   // finds the SDK's functions; there is no slot to patch
+    if (g_block.fail_step != 3) return;   // the SDK lacks something: the overlay says so
+    Service ro;
+    g_block.fail_step = NX2AMIIBO_FAIL_SDK_PATCH;
+    g_block.cand[11].base = ~0ull;
+    if (!openRo(&ro)) return;
+    const u32 n = hookSdk(&ro);
+    if (n) {
+        g_block.hooked_slots = n;
+        g_block.fail_step = 0;
+        setStatus(NX2AMIIBO_HOOKED, true);
+    }
+    // kaiHEN's attach module gives RO the process already, unless attach is off for the game:
+    // then this session stays open, for the overlay
+    if (otherModuleHas("HKFPS001", self)) serviceClose(&ro);
+}
+
+/// Returns false when nothing is left for hook() to do in the game.
+static bool globalStart(void) {
+    const u64 self = (u64)&globalStart;
+    findModules();
+    if (otherModuleHas(NX2AMIIBO_MAGIC, self)) {
+        // the per-game module is there: the overlay must find that one, not this
+        for (int i = 0; i < 8; i++) g_block.magic[i] = 0;
+        return false;
+    }
+    if (!gameUsesNfp(self)) {
+        if (loadsCode(self)) {
+            sdkStart(self);
+            return false;
+        }
+        g_block.fail_step = NX2AMIIBO_FAIL_NO_NFP_USE;
+        return false;
+    }
+    g_block.cand_used = 0;   // hook() walks again and notes them itself
+    // kaiHEN's attach module gives RO the process already, unless attach is off for the game
+    if (!otherModuleHas("HKFPS001", self)) attach();
+    return true;
+}
+#endif
+
 /// rtld runs this (DT_INIT) after it relocated the game's modules, before the game's main.
 HIDDEN void nx2amiiboInit(void) {
+#ifdef NX2AMIIBO_GLOBAL
+    if (!globalStart()) return;
+#endif
 #ifdef NX2AMIIBO_ATTACH
     attach();
 #endif

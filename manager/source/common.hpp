@@ -197,6 +197,9 @@ constexpr const char* kImgDir = "sdmc:/emuiibo/.images";
 // The database the app uses: the built-in one (amiibo_db.h), plus what the updater saved on the SD card
 // (kDbFile, from amiiboapi.org: newer figures and series, newer names), sorted by id.
 constexpr const char* kDbFile = "sdmc:/config/nx2-amiibo/amiibo_db.tsv";
+// Which amiibo each game reads, saved by the updater too; the overlay reads it (before its built-in list):
+// "G\t<16 hex game id without its top byte>\t<16 hex figure id> <...>" and "F\t<16 hex figure id>\t<name>" lines
+constexpr const char* kCompatFile = "sdmc:/config/nx2-amiibo/amiibo_games.tsv";
 inline std::vector<AmiiboName> g_db;
 inline std::vector<AmiiboSeries> g_dbSeries;
 inline std::deque<std::string> g_dbText;   // the names read from kDbFile (g_db points into it)

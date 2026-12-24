@@ -8,6 +8,8 @@
 #include <atomic>
 #include <functional>
 #include "common.hpp"
+#include "compat_parse.hpp"
+#include "tab_games.hpp"
 
 namespace app::settings {
 
@@ -64,6 +66,15 @@ inline void save() {
 struct Changes { const char* version; std::vector<std::pair<const char*, const char*>> lines; };
 inline const std::vector<Changes>& changeLog() {
     static const std::vector<Changes> log = {
+        {"1.2.0", {
+            {"Overlay: zeigt die Amiibo, die das laufende Spiel unterstützt, und welche dir fehlen.",
+             "Overlay: lists the amiibo the running game supports, and the ones you lack."},
+            {"Einstellungen: amiibo-Datenbank aktualisieren lädt auch neue Spiele für diese Liste.",
+             "Settings: updating the amiibo database also loads new games for that list."},
+            {"Overlay: oben rechts steht, welches Modul im Spiel läuft.",
+             "Overlay: the top right shows which module runs in the game."},
+            {"Experimentell, Tab Spiele (Minus): ein Modul für alle Spiele. Braucht ein kaiHEN, das /kaihen/subsdks lädt.",
+             "Experimental, Games tab (Minus): one module for all games. Needs a kaiHEN that loads /kaihen/subsdks."}}},
         {"1.1.0", {
             {"Kirby-Air-Riders-Figuren im Generator; das Spiel liest und speichert sie (zum Speichern das amiibo erneut auflegen).",
              "Kirby Air Riders figures in the generator; the game reads and saves them (place the amiibo again to save)."},
@@ -376,16 +387,29 @@ inline std::string jsonField(const std::string& obj, const char* key) {
     return p == std::string::npos ? "" : jsonText(obj, p + 1, nullptr);
 }
 
-/// Downloads amiiboapi.org's list, saves it as kDbFile and reloads the database
+/// Downloads which amiibo each game reads and saves it as kCompatFile, for the overlay and the Games tab.
+/// Returns the number of games, 0 when it failed (the old file stays).
+inline int updateCompat() {
+    std::string err, out;
+    const std::string j = fetch("https://www.amiiboapi.org/api/amiibo/?showgames", err);
+    if (j.empty()) return 0;
+    const int games = compat::toText(j, [](const std::string& o, const char* k) { return jsonField(o, k); }, out);
+    if (games < 40) return 0;   // not the answer we know
+    if (!writeText(kCompatFile, out)) return 0;
+    games::forgetCompat();
+    return games;
+}
+
+/// Downloads amiiboapi.org's lists, saves them (kDbFile, kCompatFile) and reloads the database
 inline void updateDb() {
-    progress(L("amiibo-Datenbank", "amiibo database"), "amiiboapi.org", 0, 2);
+    progress(L("amiibo-Datenbank", "amiibo database"), "amiiboapi.org", 0, 3);
     std::string err;
     const std::string j = fetch("https://www.amiiboapi.org/api/amiibo/", err);
     if (j.empty()) {
         toast(std::string(L("Datenbank: Laden fehlgeschlagen: ", "Database: download failed: ")) + err);
         return;
     }
-    progress(L("amiibo-Datenbank", "amiibo database"), L("wird gelesen", "reading"), 1, 2);
+    progress(L("amiibo-Datenbank", "amiibo database"), L("wird gelesen", "reading"), 1, 3);
     std::string out;
     std::set<int> seriesSeen;
     int figures = 0;
@@ -423,8 +447,11 @@ inline void updateDb() {
     loadDb();
     generator::g_series = -1;
     generator::rebuild();
+    progress(L("amiibo-Datenbank", "amiibo database"), L("unterstützte Spiele", "supported games"), 2, 3);
+    const int games = updateCompat();
     toast(std::to_string(kDbCount) + L(" Figuren in der Datenbank (", " figures in the database (") +
-          (kDbCount > before ? "+" + std::to_string(kDbCount - before) + L(" neu)", " new)") : std::string(L("aktuell)", "up to date)"))));
+          (kDbCount > before ? "+" + std::to_string(kDbCount - before) + L(" neu)", " new)") : std::string(L("aktuell)", "up to date)"))) +
+          (games ? ", " + std::to_string(games) + L(" Spiele", " games") : std::string(L(", Spieleliste nicht geladen", ", game list not loaded"))));
 }
 
 constexpr int kItems = 10;
