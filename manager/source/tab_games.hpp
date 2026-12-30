@@ -41,8 +41,9 @@ void draw() {
         if (g.amiibo >= 0) sx += badge("amiibo", sx, y + 50, rgba(30, 120, 200), 13) + 8;
         if (!g.foreign.empty()) badge(L("anderes Modul", "other module"), sx, y + 50, rgba(120, 90, 30), 13);
         const bool viaGlobal = g_global != St::Off && g.st == St::Off;
-        const char* st = viaGlobal ? "Global" : g_global != St::Off ? L("Pro Spiel", "Per game") : g.st == St::On ? L("An", "On") : g.st == St::Update ? "Update" : L("Aus", "Off");
-        const uint32_t sc = viaGlobal ? cTabColour[3] : g_global != St::Off ? cYellow : g.st == St::On ? cGreen : g.st == St::Update ? cYellow : cGrey;
+        const bool globalOff = viaGlobal && isExcluded(g.appId);
+        const char* st = globalOff ? L("Global aus", "Global off") : viaGlobal ? "Global" : g_global != St::Off ? L("Pro Spiel", "Per game") : g.st == St::On ? L("An", "On") : g.st == St::Update ? "Update" : L("Aus", "Off");
+        const uint32_t sc = globalOff ? cGrey : viaGlobal ? cTabColour[3] : g_global != St::Off ? cYellow : g.st == St::On ? cGreen : g.st == St::Update ? cYellow : cGrey;
         const int w = g_r.textWidth(st, 18) + 34;
         g_r.rect(kListX + kListW - 18 - w, y + 26, w, 36, sc, 18);
         g_r.textCentered(st, kListX + kListW - 18 - w / 2, y + 33, 18, rgba(255, 255, 255));
@@ -70,7 +71,7 @@ void draw() {
         row(L("Titel-ID", "Title ID"), id);
         row("amiibo", g.amiibo > 0 ? L("ja, ", "yes, ") + std::to_string(g.amiibo) + L(" Figuren", " figures") : g.amiibo == 0 ? L("ja", "yes") : L("nicht in der Liste", "not in the list"));
         row(L("Modul", "Module"), g.ourSlot >= 0 ? "subsdk" + std::to_string(g.ourSlot) + (g.st == St::Update ? L(" (alt)", " (old)") : "") : "-");
-        row(L("Variante", "Variant"), g_global != St::Off && g.ourSlot < 0 ? L("global, für alle Spiele", "global, for all games") : !g.selfAttach ? L("über kaiHEN attach", "through kaiHEN attach")
+        row(L("Variante", "Variant"), g_global != St::Off && g.ourSlot < 0 ? (isExcluded(g.appId) ? L("global ausgenommen", "excluded from global") : L("global, für alle Spiele", "global, for all games")) : !g.selfAttach ? L("über kaiHEN attach", "through kaiHEN attach")
                                       : g_fpsModule ? L("hängt sich selbst an + FPS", "attaches itself + FPS")
                                                     : L("hängt sich selbst an", "attaches itself"));
         std::string f;
@@ -78,7 +79,7 @@ void draw() {
         row(L("Andere", "Others"), f.empty() ? "-" : f);
         if (!g.backup.empty()) row(L("Gesichert", "Backup"), g.backup);
         ty += 6;
-        const std::string hint = g_global != St::Off ? (g.ourSlot < 0 ? std::string(L("Globales Modul aktiv", "Global module active")) : std::string(kA) + L(" Auf global umstellen", " Move to global")) : std::string(kA) + (g.st == St::Off ? L(" Modul installieren", " Install module") : g.st == St::Update ? L(" Modul aktualisieren", " Update module") : L(" Modul entfernen", " Remove module"));
+        const std::string hint = g_global != St::Off ? (g.ourSlot < 0 ? (isExcluded(g.appId) ? std::string(kMinus) + L(" Global wieder hinzufügen", " Add global back") : std::string(kMinus) + L(" Global für dieses Spiel aus", " Remove global for this game")) : std::string(kA) + L(" Auf global umstellen", " Move to global")) : std::string(kA) + (g.st == St::Off ? L(" Modul installieren", " Install module") : g.st == St::Update ? L(" Modul aktualisieren", " Update module") : L(" Modul entfernen", " Remove module"));
         g_r.textCentered(hint, px + pw / 2, ty, 18, acc);
         g_r.textCentered(L("Wirkt beim nächsten Spielstart", "Takes effect the next time the game starts"), px + pw / 2, ty + 26, 14, cDim);
     }
@@ -93,6 +94,7 @@ inline void ensureLoaded() {
     g_loaded = true;
     g_ns = R_SUCCEEDED(nsInitialize());
     scanGlobal();
+    scanExcluded();
     if (g_ns) loadGames();
     else toast(L("ns nicht erreichbar: keine Spieleliste", "ns not reachable: no game list"));
     rebuildView();
@@ -119,7 +121,7 @@ inline void input(u64 down, u64 step) {
     }
     if (down & HidNpadButton_Y) updateAll();
     if ((down & HidNpadButton_Minus) && g_ns) {
-        modeMenu();
+        modeMenu(g_view.empty() ? nullptr : &g_games[g_view[g_cursor]]);
         rebuildView();
     }
 }

@@ -51,7 +51,7 @@ console language, or set it in the app).
 
 ## Requirements
 
-- Nintendo Switch 2 with kaiHEN
+- Nintendo Switch 2 with kaiHEN (1.0.0 or newer for the global module)
 - For the overlay: a Switch 2 build of Ultrahand
 - Internet (optional): pictures and updates. It stays off until you allow it in the app.
 
@@ -178,45 +178,45 @@ kaiHEN hands out only for processes that "attached" themselves.
   not attach these. The app installs the **self-attaching build**, which attaches the game
   itself. The app picks the right build on its own (see "Variant" in the game's details).
 
-### ULTRA EXPERIMENTAL: the global module (Ultrahand plugin)
+### Experimental: one module for all games
 
-Instead of a module in every game's folder, one file works for all games, and you do not need
-the app for it. It is a separate download in the release
-(`NX2-Amiibo-1.2.0-Ultrahand-Plugin-ULTRA-EXPERIMENTAL.zip`: the module and the overlay). It needs:
+Instead of a module in every game's folder, one file works for all games, Switch 1 and Switch 2.
+It needs **kaiHEN 1.0.0 or newer**, the regular release: since then a kaiHEN plugin can add modules
+to games. Before 1.3.0 this needed a kaiHEN you had to build yourself.
 
-- **a kaiHEN that loads global modules** ([ouncebrew/kaihen#54](https://github.com/ouncebrew/kaihen/pull/54)).
-  That pull request is still open: **no official kaiHEN release has it**, not 20261201.1 either, so
-  you have to build kaiHEN yourself, with the branch
-  [rushinzz/kaihen `feat/global-subsdks`](https://github.com/rushinzz/kaihen/tree/feat/global-subsdks)
-  (commit `3e35eb7`). I tested it merged into
-  [ppkantorski/kaihen](https://github.com/ppkantorski/kaihen) at commit `e9a2045`. On other
-  versions the files do nothing.
-- **a Switch 2 build of Ultrahand**, as there is no official one yet.
+**Switch it on:** in the app, **Games** tab, **Minus**, **All to global**. The app writes three things
+and starts the plugin:
 
-The files go to `sdmc:/kaihen/subsdks/nx2-amiibo.nso` (Switch 2 games) and
-`sdmc:/kaihen/subsdks-sw1/nx2-amiibo.nso` (Switch 1 games). A game that still has its own module
-keeps using that one. The FPS counter below is not in the global module.
+- `sdmc:/kaihen/plugins/nx2-amiibo/nx2-amiibo.nso`: the plugin. It only asks kaiHEN to add the module
+  and waits. It has to run when a game starts.
+- `sdmc:/config/nx2-amiibo/module/core.nso`: the module.
+- `sdmc:/config/nx2-amiibo/module/exceptions.txt`: only if you leave games out.
+
+**If a game does not like it:** select the game, press **Minus** and choose **Remove global for this
+game**. That takes effect the next time the game starts. The file has one line per game,
+`X<title id>` and a note.
+
+`[modules] attach = 0` in `kaihen.ini` also keeps the module out, for every game or for one.
+A game that still has its own module keeps using that one.
 
 In most games the global module works as described above. Some games (Mario Tennis Fever) do not
 list their amiibo calls in their import tables; there it redirects the `nn::nfp` functions of the
 SDK in the game's memory. The game's own code and files are not changed.
 
-To make amiibo and to update the list of supported games you still need the app
-(`nx2-amiibo.nro`); an existing emuiibo collection works without it.
-
-If a game does not start with it, delete the two files.
-
 ### Expert: FPS counter in the module
 
-kaiHEN's FPS counter (`subsdk_fps`, used by FPS overlays such as my NX2 Monitor, or Sky-OC)
-comes with kaiHEN's attach module, so it only runs in Switch 2 games. Switch 1 games never
-show FPS.
+Before 1.0.0, kaiHEN's FPS counter (`subsdk_fps`, used by FPS overlays such as my NX2 Monitor, or
+Sky-OC) came with kaiHEN's attach module and only ran in Switch 2 games.
 
 If you switch on **Settings → Expert: FPS counter in the module**, games that get the
 self-attaching build get a build with kaiHEN's frame counter and CPU load sampler built
 in. FPS overlays then show FPS and CPU load in Switch 1 games too, and amiibo keep working
 as before. The app offers to switch the modules that are already installed. You can also
 do it later with **Y** in Games.
+
+**Not together with [Lite Salt](https://github.com/ppkantorski/Lite-Salt):** kaiHEN 1.0.0 has no FPS
+counter of its own any more, Lite Salt counts the frames of Switch 1 and Switch 2 games instead. When it
+is installed, the app leaves its own counter out. Press **Y** in Games to update games that still have it.
 
 It is off by default. It hooks the game's graphics, so if a game crashes with it, switch
 it off again.
@@ -229,7 +229,8 @@ it off again.
 | `sdmc:/emuiibo/.images/` | the pictures |
 | `sdmc:/kaihen/contents/<title id>/exefs/subsdk8` | the game module of a game |
 | `sdmc:/kaihen/contents/<title id>/nx2amiibo.txt` | which slot the module uses and which original it replaced |
-| `sdmc:/kaihen/subsdks/nx2-amiibo.nso`, `sdmc:/kaihen/subsdks-sw1/nx2-amiibo.nso` | the global module (experimental) |
+| `sdmc:/kaihen/plugins/nx2-amiibo/` | the plugin for the global module (experimental) |
+| `sdmc:/config/nx2-amiibo/module/` | the global module and the games left out of it |
 | `sdmc:/config/nx2-amiibo/settings.ini` | the settings |
 | `sdmc:/config/nx2-amiibo/owner-mii.bin` | the owner Mii of virtual amiibo without a Mii of their own |
 | `sdmc:/config/nx2-amiibo/amiibo_db.tsv` | the updated amiibo database (Settings), merged over the built-in one |
@@ -254,8 +255,8 @@ You need devkitPro with the Switch 2 devkit from
 [ouncebrew/ounce-devkit](https://github.com/ouncebrew/ounce-devkit) (libounce, libkaihen;
 its Docker image works too), and the Switch portlibs curl, freetype, harfbuzz, libpng and lz4.
 
-The overlay's libultrahand (Switch 2 branch) needs a **newer libkaihen than the last
-kaiHEN release** (20261201.1). Build it from kaiHEN's current source first:
+The app, the plugin and the overlay need the **libkaihen of kaiHEN 1.0.0** or newer. If your devkit has
+an older one (20261201.1), build it from kaiHEN's source first:
 
 ```
 git clone https://github.com/ouncebrew/kaihen.git
@@ -268,6 +269,7 @@ Then:
 git clone --recurse-submodules https://github.com/Pyro1992/nx2-amiibo.git
 cd nx2-amiibo
 cd module  && make && make ATTACH=1 OUT=build-attach && make ATTACH=1 FPS=1 OUT=build-fps && make GLOBAL=1 OUT=build-global && cd ..
+cd plugin  && make && cd ..                         # nx2-amiibo.nso, embedded in the app
 cd manager && ./gen-modules.sh && make && cd ..    # nx2-amiibo.nro
 cd overlay && make ounce                            # nx2-amiibo.ovl
 ```

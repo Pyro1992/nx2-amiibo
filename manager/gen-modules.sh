@@ -1,5 +1,5 @@
 #!/bin/sh
-# Embeds the module builds (normal, self-attach, self-attach + FPS counter, global) in the manager
+# Embeds the module builds (normal, self-attach, self-attach + FPS counter, global) and the plugin in the manager
 # (source/modules.h). Only POSIX tools (od, awk): no xxd needed.
 set -e
 cd "$(dirname "$0")"
@@ -18,5 +18,6 @@ out=source/modules.h.tmp
   embed kModAttach ../module/build-attach/subsdk
   embed kModAttachFps ../module/build-fps/subsdk
   embed kModGlobal ../module/build-global/subsdk
+  embed kPlugin ../plugin/nx2-amiibo.nso
 } > "$out"
 mv "$out" source/modules.h

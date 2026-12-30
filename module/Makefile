@@ -25,7 +25,7 @@ $(OUT)/%.o: source/%.s | $(OUT)
 
 # FPS=1 (with ATTACH=1, the manager's expert setting): also kaiHEN attach's core sampler and frame
 # counter (gamestats.c, fps.c). Builds: build (normal), build-attach (ATTACH=1), build-fps (ATTACH=1 FPS=1),
-# build-global (GLOBAL=1: one file for every game, sdmc:/kaihen/subsdks).
+# build-global (GLOBAL=1: one file for every game, added by the plugin in ../plugin).
 OBJS := $(OUT)/crt0.o $(OUT)/main.o $(if $(FPS),$(OUT)/gamestats.o $(OUT)/fps.o)
 
 $(OUT)/nx2amiibo.elf: $(OBJS) module.ld walk.inc

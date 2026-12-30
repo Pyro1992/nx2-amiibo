@@ -9,3 +9,6 @@ manager/*.nro
 manager/*.nacp
 manager/*.elf
 module/build*/
+plugin/build/
+plugin/*.nso
+plugin/*.elf

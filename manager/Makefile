@@ -1,5 +1,5 @@
 #---------------------------------------------------------------------------------
-# kaiHEN Neustart (Switch 2, libounce): make  ->  kaihen-neustart.nro
+# NX2 Amiibo (Switch 2, libounce): make  ->  nx2-amiibo.nro
 #---------------------------------------------------------------------------------
 .SUFFIXES:
 ifeq ($(strip $(DEVKITPRO)),)
@@ -10,7 +10,7 @@ include $(DEVKITPRO)/libounce/switch2_rules
 
 APP_TITLE	:=	NX2 Amiibo
 APP_AUTHOR	:=	Pyro1992
-APP_VERSION	:=	1.2.0
+APP_VERSION	:=	1.3.0
 TARGET		:=	nx2-amiibo
 BUILD		:=	build
 SOURCES		:=	source

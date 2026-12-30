@@ -10,8 +10,10 @@
 //   that attaches itself; with the expert setting "FPS-Zähler" that build with kaiHEN's frame
 //   counter and core sampler (kaiHEN gives its own subsdk_fps only to 04... games with attach on).
 #pragma once
+#include <cctype>
 #include <functional>
 #include <lz4.h>
+#include <kaihen.h>
 #include "common.hpp"
 #include "inflate.hpp"
 #include "modules.h"
@@ -23,6 +25,9 @@ constexpr const char* kContents = "sdmc:/kaihen/contents";
 constexpr const char* kIni = "sdmc:/kaihen/config/kaihen.ini";
 constexpr const char* kMarker = "nx2amiibo.txt";
 constexpr int kPreferredSlot = 8;
+
+/// Lite Salt counts the frames of every game: a second counter must not hook the same functions
+bool liteSalt() { return exists("sdmc:/kaihen/plugins/lite-salt/lite-salt.nso") && exists("sdmc:/SaltySD/core.nso"); }
 
 /// An NSO with @p needle in one of its (unpacked) segments
 bool nsoContains(const std::vector<u8>& f, const std::string& needle) {
@@ -145,7 +150,7 @@ std::vector<int> g_view;
 std::string modPath(const Game& g, int slot) { return g.dir + "/exefs/subsdk" + std::to_string(slot); }
 
 const u8* wanted(const Game& g, size_t& n) {
-    if (g.selfAttach && g_fpsModule) {
+    if (g.selfAttach && g_fpsModule && !liteSalt()) {
         n = kModAttachFps_len;
         return kModAttachFps;
     }
@@ -393,44 +398,76 @@ int switchFpsBuild(const std::function<void()>& redraw) {
 
 // ---------------------------------------------------------------- one module for every game
 
-// kaiHEN with global subsdks (ouncebrew/kaihen#54) loads every .nso of these folders into every
-// 64-bit Switch 2 / Switch 1 game. The module there is one build for both (module: GLOBAL=1).
-constexpr const char* kGlobalDirs[2] = {"sdmc:/kaihen/subsdks", "sdmc:/kaihen/subsdks-sw1"};
-constexpr const char* kGlobalFile = "/nx2-amiibo.nso";
+// kaiHEN 1.0.0 adds a folder's core.nso to every 64-bit game that starts, Switch 1 or 2, while a
+// plugin asks for it (HenHomebrewCommand_AddGameModules). Our plugin does only that. The module is
+// one build for both consoles' games (module: GLOBAL=1). exceptions.txt leaves single games out.
+constexpr const char* kPluginName = "nx2-amiibo";
+constexpr const char* kPluginDir = "sdmc:/kaihen/plugins/nx2-amiibo";
+constexpr const char* kPluginFile = "sdmc:/kaihen/plugins/nx2-amiibo/nx2-amiibo.nso";
+constexpr const char* kGlobalDir = "sdmc:/config/nx2-amiibo/module";
+constexpr const char* kGlobalFile = "sdmc:/config/nx2-amiibo/module/core.nso";
+constexpr const char* kGlobalExcludeFile = "sdmc:/config/nx2-amiibo/module/exceptions.txt";
 constexpr const char* kHen = "sdmc:/kaihen/bin/hen/main";
+// up to 1.2.1, for a kaiHEN built with ouncebrew/kaihen#54, which was never merged
+constexpr const char* kOldGlobal[2] = {"sdmc:/kaihen/subsdks/nx2-amiibo.nso", "sdmc:/kaihen/subsdks-sw1/nx2-amiibo.nso"};
 
 St g_global = St::Off;
 
-std::string globalPath(int i) { return std::string(kGlobalDirs[i]) + kGlobalFile; }
-
 void scanGlobal() {
-    int there = 0, current = 0;
-    for (int i = 0; i < 2; i++) {
-        if (!exists(globalPath(i))) continue;
-        there++;
-        const std::vector<u8> f = readAll(globalPath(i));
-        current += f.size() == kModGlobal_len && std::memcmp(f.data(), kModGlobal, kModGlobal_len) == 0;
-    }
-    g_global = !there ? St::Off : current == 2 ? St::On : St::Update;
+    const auto same = [](const char* p, const unsigned char* d, size_t n) {
+        const std::vector<u8> f = readAll(p);
+        return f.size() == n && std::memcmp(f.data(), d, n) == 0;
+    };
+    if (exists(kGlobalFile) && exists(kPluginFile))
+        g_global = same(kGlobalFile, kModGlobal, kModGlobal_len) && same(kPluginFile, kPlugin, kPlugin_len) ? St::On : St::Update;
+    else
+        g_global = exists(kOldGlobal[0]) || exists(kOldGlobal[1]) ? St::Update : St::Off;
 }
 
-/// The kaiHEN on the SD card knows the global folders
-bool kaihenHasGlobal() { return nsoContains(readAll(kHen), "/kaihen/subsdks-sw1"); }
+/// The kaiHEN on the SD card can add modules to games (1.0.0)
+bool kaihenHasGlobal() { return nsoContains(readAll(kHen), "/exceptions.txt"); }
+
+/// Has HEN run the plugin's action and waits for its end, up to 8 s
+bool pluginAction(HenPluginAction action) {
+    Service ro{}, hen{};
+    if (R_FAILED(kaihenGetRoSession(&ro)) || R_FAILED(kaihenOpenHomebrewSession(&ro, &hen))) return false;
+    HenPluginName name{};
+    std::strncpy(name.name, kPluginName, sizeof(name.name) - 1);
+    HenPluginActionStatus st{};
+    bool ok = R_SUCCEEDED(henRunPluginAction(&hen, &name, action));
+    for (int i = 0; ok && i < 80; i++) {
+        svcSleepThread(100'000'000);
+        if (R_FAILED(henGetPluginActionStatus(&hen, &st)) || st.phase == HenPluginActionPhase_Finished) break;
+    }
+    ok = ok && st.phase == HenPluginActionPhase_Finished && R_SUCCEEDED(st.result);
+    serviceClose(&hen);
+    return ok;
+}
+
+void removeOldGlobal() {
+    for (const char* p : kOldGlobal) {
+        if (exists(p)) remove(p);
+        rmdir(std::string(p).substr(0, std::string(p).rfind('/')).c_str());   // only if empty
+    }
+}
 
 bool removeGlobal() {
+    if (exists(kPluginFile)) pluginAction(HenPluginAction_Stop);
     bool ok = true;
-    for (int i = 0; i < 2; i++) {
-        if (exists(globalPath(i))) ok &= remove(globalPath(i).c_str()) == 0;
-        rmdir(kGlobalDirs[i]);   // only if empty
-    }
+    for (const char* p : {kPluginFile, "sdmc:/kaihen/plugins/nx2-amiibo/nx2-amiibo.nsp", kGlobalFile})   // (.nsp: kaiHEN's package of it)
+        if (exists(p)) ok &= remove(p) == 0;
+    rmdir(kPluginDir);   // only if empty
+    removeOldGlobal();
     return ok;
 }
 
 bool writeGlobal() {
-    for (int i = 0; i < 2; i++) {
-        mkdir(kGlobalDirs[i], 0777);
-        if (!writeAll(globalPath(i), kModGlobal, kModGlobal_len)) return false;
-    }
+    mkdir("sdmc:/config/nx2-amiibo", 0777);
+    mkdir(kGlobalDir, 0777);
+    mkdir("sdmc:/kaihen/plugins", 0777);
+    mkdir(kPluginDir, 0777);
+    if (!writeAll(kGlobalFile, kModGlobal, kModGlobal_len) || !writeAll(kPluginFile, kPlugin, kPlugin_len)) return false;
+    removeOldGlobal();
     return true;
 }
 
@@ -463,7 +500,7 @@ int freeSlot(const Game& g) {
 void allGlobal() {
     if (!kaihenHasGlobal()) {
         choose(L("Dieses kaiHEN kann das noch nicht", "This kaiHEN cannot do that yet"),
-               {L("Ein Modul für alle Spiele braucht ein kaiHEN, das den Ordner /kaihen/subsdks lädt.", "One module for all games needs a kaiHEN that loads the folder /kaihen/subsdks."),
+               {L("Ein Modul für alle Spiele braucht kaiHEN 1.0.0 oder neuer.", "One module for all games needs kaiHEN 1.0.0 or newer."),
                 L("Pro Spiel funktioniert alles wie bisher.", "Per game, everything works as before.")},
                {"OK"}, [] { draw(); });
         return;
@@ -477,6 +514,13 @@ void allGlobal() {
     }
     const int failed = removePerGame();
     scanGlobal();
+    if (!pluginAction(HenPluginAction_Restart)) {
+        choose(L("Fast fertig: Konsole neu starten", "Almost done: restart the console"),
+               {L("Alles ist auf der SD-Karte, aber das Plugin ließ sich nicht sofort starten.", "Everything is on the SD card, but the plugin could not be started right away."),
+                L("Nach einem Neustart mit kaiHEN läuft es von selbst.", "It runs by itself after a restart with kaiHEN.")},
+               {"OK"}, [] { draw(); });
+        return;
+    }
     toast(failed ? L("Global an, Einzelmodule nicht entfernt: ", "Global on, per-game modules not removed: ") + std::to_string(failed)
                  : std::string(L("Alle Spiele nutzen jetzt das globale Modul", "All games use the global module now")));
 }
@@ -513,29 +557,124 @@ void allOff() {
                  : std::string(L("Alles entfernt: kein Spiel hat mehr ein Modul", "All removed: no game has a module any more")));
 }
 
+// ------------------------------------------------ per-game opt-out from the global module
+
+// kaiHEN reads the module folder's exceptions.txt when a game starts. A line "X<16 hex title id>"
+// keeps the module out of that title, the rest of the line is a note. Lets one game (e.g. an Ounce
+// port that crashes on an added module) run without it while all other games keep it.
+
+std::vector<u64> g_excluded;
+
+std::vector<std::string> excludeLines() {
+    const std::vector<u8> f = readAll(kGlobalExcludeFile);
+    std::vector<std::string> out;
+    std::string cur;
+    for (u8 c : f) {
+        if (c == '\n') { out.push_back(cur); cur.clear(); }
+        else if (c != '\r') cur.push_back((char)c);
+    }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+
+/// The title a line leaves out, 0 for none. kaiHEN ignores the last three digits.
+u64 lineExcludes(const std::string& s) {
+    if (s.size() < 17 || (s[0] != 'X' && s[0] != 'x')) return 0;
+    u64 id = 0;
+    for (int i = 1; i <= 16; i++) {
+        const char c = (char)std::tolower((unsigned char)s[i]);
+        if (!std::isxdigit((unsigned char)c)) return 0;
+        id = (id << 4) | (u64)(c <= '9' ? c - '0' : c - 'a' + 10);
+    }
+    return id & ~0xfffull;
+}
+
+void scanExcluded() {
+    g_excluded.clear();
+    for (const auto& l : excludeLines())
+        if (const u64 id = lineExcludes(l)) g_excluded.push_back(id);
+}
+
+bool isExcluded(u64 appId) {
+    return std::find(g_excluded.begin(), g_excluded.end(), appId & ~0xfffull) != g_excluded.end();
+}
+
+/// Adds or removes the game's line; the others stay. The file goes when nothing is left.
+bool setExcluded(const Game& g, bool excl) {
+    std::string blob;
+    for (const auto& l : excludeLines())
+        if (!l.empty() && lineExcludes(l) != (g.appId & ~0xfffull)) blob += l + "\n";
+    if (excl) {
+        char id[20];
+        std::snprintf(id, sizeof(id), "X%016lx", g.appId & ~0xfffull);
+        blob += std::string(id) + " " + g.name + "\n";
+    }
+    mkdir(kGlobalDir, 0777);
+    const bool ok = !blob.empty() ? writeText(kGlobalExcludeFile, blob)
+                                  : remove(kGlobalExcludeFile) == 0 || !exists(kGlobalExcludeFile);
+    scanExcluded();
+    return ok;
+}
+
+/// Minus on a selected game while global is on: take this one game out of the global module
+/// (or put it back). Takes effect the next time that game starts, no reboot needed.
+void perGameGlobalMenu(Game& g) {
+    const bool off = isExcluded(g.appId);
+    const int c = choose(g.name,
+                         {off ? L("Dieses Spiel ist vom globalen Modul ausgenommen.",
+                                  "This game is excluded from the global module.")
+                              : L("Dieses Spiel bekommt das globale Modul.",
+                                  "This game gets the global module."),
+                          L("Greift beim nächsten Start dieses Spiels (kein Neustart der Konsole nötig).",
+                            "Takes effect next time this game starts (no console reboot needed).")},
+                         {off ? L("Global wieder hinzufügen", "Add global back")
+                              : L("Global für dieses Spiel entfernen", "Remove global for this game"),
+                          L("Abbrechen", "Cancel")},
+                         [] { draw(); });
+    if (c != 0) return;
+    const bool ok = setExcluded(g, !off);
+    toast(!ok ? L("Konnte die Ausnahme-Liste nicht schreiben (SD-Karte?)",
+                  "Could not write the exclude list (SD card?)")
+              : off ? g.name + L(": global wieder dabei", ": global added back")
+                    : g.name + L(": global entfernt (beim nächsten Start)", ": global removed (from next start)"));
+}
+
 /// The Minus button: the module for all games at once
-void modeMenu() {
+void modeMenu(Game* sel) {
     int own = perGameLeft(), listed = 0;
     for (auto& g : g_games) listed += g.amiibo >= 0 || g.ourSlot >= 0;
     const std::string now = std::string(L("Jetzt: Global ", "Now: global ")) + (g_global == St::Off ? L("aus", "off") : L("an", "on")) +
                             L(", eigene Module in ", ", own modules in ") + std::to_string(own) + L(" Spielen.", " games.");
+
+    // With global on and a game selected, offer the per-game opt-out first.
+    const bool perGame = sel && g_global != St::Off;
+    std::vector<std::string> opts;
+    if (perGame)
+        opts.push_back(isExcluded(sel->appId)
+                           ? sel->name + L(": Global wieder hinzufügen", ": add global back")
+                           : sel->name + L(": Global für dieses Spiel entfernen", ": remove global for this game"));
+    const int base = (int)opts.size();
+    opts.push_back(L("Alle auf Global (ein Modul, experimentell)", "All to global (one module, experimental)"));
+    opts.push_back(L("Alle auf Pro Spiel (subsdk in ", "All to per game (subsdk in ") + std::to_string(listed) + L(" Spielen)", " games)"));
+    opts.push_back(L("Alles entfernen (Standard, ohne Amiibo)", "Remove all (default, no amiibo)"));
+    opts.push_back(L("Abbrechen", "Cancel"));
+
     const int c = choose(L("Modul für alle Spiele einstellen", "Set the module for all games"),
                          {now, L("Vorher alle Spiele beenden. Andere Mods bleiben unberührt.", "Close all games first. Other mods are left alone.")},
-                         {L("Alle auf Global (ein Modul, experimentell)", "All to global (one module, experimental)"),
-                          L("Alle auf Pro Spiel (subsdk in ", "All to per game (subsdk in ") + std::to_string(listed) + L(" Spielen)", " games)"),
-                          L("Alles entfernen (Standard, ohne Amiibo)", "Remove all (default, no amiibo)"),
-                          L("Abbrechen", "Cancel")},
-                         [] { draw(); });
-    if (c == 0) allGlobal();
-    else if (c == 1) allPerGame();
-    else if (c == 2) allOff();
+                         opts, [] { draw(); });
+    if (perGame && c == 0) perGameGlobalMenu(*sel);
+    else if (c == base + 0) allGlobal();
+    else if (c == base + 1) allPerGame();
+    else if (c == base + 2) allOff();
 }
 
 void updateAll() {
     int n = 0, failed = 0;
     if (g_global == St::Update) {
-        if (writeGlobal()) n++;
-        else failed++;
+        if (kaihenHasGlobal() && writeGlobal()) {
+            n++;
+            pluginAction(HenPluginAction_Restart);   // else it runs after a restart
+        } else failed++;
         scanGlobal();
     }
     for (auto& g : g_games)

@@ -66,6 +66,13 @@ inline void save() {
 struct Changes { const char* version; std::vector<std::pair<const char*, const char*>> lines; };
 inline const std::vector<Changes>& changeLog() {
     static const std::vector<Changes> log = {
+        {"1.3.0", {
+            {"Tab Spiele (Minus): ein Modul für alle Spiele läuft jetzt mit dem normalen kaiHEN 1.0.0.",
+             "Games tab (Minus): one module for all games now works with the regular kaiHEN 1.0.0."},
+            {"Einzelne Spiele lassen sich davon ausnehmen (Spiel wählen, Minus).",
+             "Single games can be left out of it (select the game, Minus)."},
+            {"Mit Lite Salt wird kein zweiter FPS-Zähler mehr eingebaut.",
+             "With Lite Salt, no second FPS counter is built in any more."}}},
         {"1.2.0", {
             {"Overlay: zeigt die Amiibo, die das laufende Spiel unterstützt, und welche dir fehlen.",
              "Overlay: lists the amiibo the running game supports, and the ones you lack."},
